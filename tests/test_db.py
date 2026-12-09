@@ -340,3 +340,64 @@ async def test_validation_errors(db: Database) -> None:
         await db.resolve_approval(
             approval.id, decision=ApprovalStatus.PENDING, decided_by=2
         )
+
+
+async def test_get_oldest_counted_request(db: Database) -> None:
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+    assert await db.get_oldest_counted_request(10, window_days=7, now=now) is None
+
+    # Expired request outside 7d window -> ignored
+    await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="movie",
+        title="Expired",
+        external_id=1,
+        status=RequestStatus.COMPLETED,
+        created_at=now - timedelta(days=8),
+    )
+    # Excluded statuses inside window -> ignored
+    for idx, st in enumerate(
+        (
+            RequestStatus.CANCELLED,
+            RequestStatus.DELETED,
+            RequestStatus.PENDING_DELETION,
+            RequestStatus.RETAINED,
+        ),
+        start=2,
+    ):
+        await db.create_request(
+            user_id=10,
+            username="alice",
+            media_type="movie",
+            title=f"Excluded {idx}",
+            external_id=idx,
+            status=st,
+            created_at=now - timedelta(days=6),
+        )
+
+    oldest_counted = await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="tv",
+        title="Oldest Active",
+        external_id=10,
+        status=RequestStatus.COMPLETED,
+        created_at=now - timedelta(days=5),
+    )
+    await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="movie",
+        title="Newer Active",
+        external_id=11,
+        status=RequestStatus.DOWNLOADING,
+        created_at=now - timedelta(days=1),
+    )
+
+    found = await db.get_oldest_counted_request(10, window_days=7, now=now)
+    assert found == oldest_counted
+
+    with pytest.raises(ValueError, match="window_days"):
+        await db.get_oldest_counted_request(10, window_days=0)

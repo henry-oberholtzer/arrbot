@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from arrbot.config import AppConfig
 from arrbot.db import Database, MediaRequest, UserQuotaUsage
@@ -21,6 +21,7 @@ class QuotaDecision:
     usage: UserQuotaUsage
     remaining_requests: int | None
     remaining_gb: float | None
+    violation_type: Literal["max_requests", "max_gb"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +96,7 @@ class QuotaService:
                 usage=usage,
                 remaining_requests=0,
                 remaining_gb=rem_gb,
+                violation_type="max_requests",
             )
 
         if quotas.max_gb_per_window is not None:
@@ -113,6 +115,7 @@ class QuotaService:
                     usage=usage,
                     remaining_requests=rem_reqs,
                     remaining_gb=0.0 if already_at_or_over else rem_gb,
+                    violation_type="max_gb",
                 )
 
         return QuotaDecision(
@@ -122,6 +125,17 @@ class QuotaService:
             usage=usage,
             remaining_requests=rem_reqs,
             remaining_gb=rem_gb,
+        )
+
+    async def get_oldest_counted_request(
+        self,
+        user_id: int,
+        *,
+        now: datetime | None = None,
+    ) -> MediaRequest | None:
+        """Return the user's oldest request counting toward their rolling quota."""
+        return await self._db.get_oldest_counted_request(
+            user_id, window_days=self._config.quotas.window_days, now=now
         )
 
     async def get_user_summary(

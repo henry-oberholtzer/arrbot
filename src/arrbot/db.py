@@ -22,6 +22,8 @@ class RequestStatus(StrEnum):
     APPROVED = "approved"
     DOWNLOADING = "downloading"
     COMPLETED = "completed"
+    PENDING_DELETION = "pending_deletion"
+    RETAINED = "retained"
     REJECTED = "rejected"
     CANCELLED = "cancelled"
     DELETED = "deleted"
@@ -49,6 +51,8 @@ NON_QUOTA_STATUSES = (
     RequestStatus.CANCELLED,
     RequestStatus.FAILED,
     RequestStatus.DELETED,
+    RequestStatus.PENDING_DELETION,
+    RequestStatus.RETAINED,
 )
 ACTIVE_REQUEST_STATUSES = (
     RequestStatus.PENDING_APPROVAL,
@@ -601,6 +605,39 @@ class Database:
             total_gb=float(row["total_gb"]),
             window_days=window_days,
         )
+
+    async def get_oldest_counted_request(
+        self,
+        user_id: int,
+        *,
+        window_days: int,
+        now: datetime | None = None,
+    ) -> MediaRequest | None:
+        """Return the oldest request counting toward a user's rolling-window quota."""
+        if window_days <= 0:
+            raise ValueError("window_days must be positive.")
+        conn = self._require_conn()
+        cutoff = _format_dt(_utc_now(now) - timedelta(days=window_days))
+        excluded_placeholders = ", ".join("?" for _ in NON_QUOTA_STATUSES)
+        params: list[Any] = [
+            user_id,
+            cutoff,
+            *(s.value for s in NON_QUOTA_STATUSES),
+        ]
+
+        async with conn.execute(
+            f"""
+            SELECT * FROM media_requests
+            WHERE user_id = ?
+              AND created_at >= ?
+              AND status NOT IN ({excluded_placeholders})
+            ORDER BY created_at ASC, id ASC
+            LIMIT 1
+            """,
+            params,
+        ) as cursor:
+            row = await cursor.fetchone()
+        return _row_to_request(row) if row is not None else None
 
     async def get_all_user_request_counts(
         self,

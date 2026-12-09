@@ -530,3 +530,50 @@ async def test_double_resolution_and_arr_failure_handling(tmp_path: Path) -> Non
         assert "already been resolved" in admin_inter2.followup.send.await_args.args[0]
     finally:
         await db.close()
+
+
+async def test_deny_pending_deletion_marks_retained(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    db = Database(cfg.database.path)
+    await db.initialize()
+    try:
+        arr = _make_mock_arr()
+        requester = _make_user(201, "alice")
+        bot = SimpleNamespace(
+            add_view=MagicMock(),
+            get_user=MagicMock(return_value=requester),
+            fetch_user=AsyncMock(return_value=requester),
+            get_channel=MagicMock(return_value=None),
+        )
+        workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Arrival",
+            external_id=329865,
+            arr_id=12,
+            status=RequestStatus.PENDING_DELETION,
+        )
+        approval = await db.create_approval(
+            action_type=ApprovalActionType.DELETE,
+            requester_id=201,
+            requester_name="alice",
+            media_type="movie",
+            title="Arrival",
+            external_id=329865,
+            arr_id=12,
+            request_id=req.id,
+        )
+        view = ApprovalView(approval_id=approval.id, workflow=workflow)
+
+        admin_inter = _make_interaction(_make_user(100, "admin"))
+        await view.deny_button.callback(admin_inter)
+
+        arr.delete_media.assert_not_awaited()
+        updated_req = await db.get_request(req.id)
+        assert updated_req is not None
+        assert updated_req.status == RequestStatus.RETAINED
+    finally:
+        await db.close()

@@ -343,13 +343,15 @@ class ApprovalWorkflow:
                 f"{action_word} by {interaction.user}: {outcome_note}"
             )
         else:
-            if (
-                resolved.action_type == ApprovalActionType.REQUEST
-                and resolved.request_id is not None
-            ):
-                await self.db.update_request_status(
-                    resolved.request_id, RequestStatus.REJECTED
-                )
+            if resolved.request_id is not None:
+                if resolved.action_type == ApprovalActionType.REQUEST:
+                    await self.db.update_request_status(
+                        resolved.request_id, RequestStatus.REJECTED
+                    )
+                elif resolved.action_type == ApprovalActionType.DELETE:
+                    await self.db.update_request_status(
+                        resolved.request_id, RequestStatus.RETAINED
+                    )
             outcome_note = f"Denied by {interaction.user}."
             user_message = (
                 f"Your {resolved.action_type.value} for **{resolved.title}** was "

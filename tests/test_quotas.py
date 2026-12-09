@@ -115,6 +115,7 @@ async def test_quota_under_at_and_over_limits_and_float_precision(
         # Over GB limit by 0.1 GB
         d_over_gb = await quotas.evaluate_request(user, additional_gb=30.2, now=now)
         assert d_over_gb.allowed is False
+        assert d_over_gb.violation_type == "max_gb"
         assert "Storage quota exceeded" in (d_over_gb.reason or "")
 
         # Bring user to exact 50.0 GB -> even 0 GB estimate should now be blocked
@@ -183,6 +184,7 @@ async def test_quota_request_count_boundary_window_expiration_and_admin_bypass(
         )
         d_over = await quotas.evaluate_request(user, now=now)
         assert d_over.allowed is False
+        assert d_over.violation_type == "max_requests"
         assert "Request limit reached: 2/2" in (d_over.reason or "")
 
         # Window advances 6 days -> Recent 1 (now 8 days old) expires, leaving 1/2
@@ -307,3 +309,33 @@ async def test_my_requests_and_admin_user_totals_commands(tmp_path: Path) -> Non
         assert "Inception" in (target_embed.fields[1].value or "")
     finally:
         await db.close()
+
+
+async def test_pending_deletion_and_retained_do_not_count_toward_quota(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, window_days=7, max_requests=1, max_gb=50.0)
+    async with Database(cfg.database.path) as db:
+        quotas = QuotaService(config=cfg, db=db)
+        user = _make_user(201)
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Nominated Film",
+            external_id=10,
+            size_gb=25.0,
+            status=RequestStatus.PENDING_DELETION,
+            created_at=now - timedelta(days=1),
+        )
+        assert await quotas.get_oldest_counted_request(201, now=now) is None
+        d1 = await quotas.evaluate_request(user, additional_gb=25.0, now=now)
+        assert d1.allowed is True
+        assert d1.remaining_requests == 1
+
+        await db.update_request_status(req.id, RequestStatus.RETAINED)
+        d2 = await quotas.evaluate_request(user, additional_gb=25.0, now=now)
+        assert d2.allowed is True
+        assert d2.remaining_requests == 1
