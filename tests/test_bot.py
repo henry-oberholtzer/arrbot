@@ -1,0 +1,506 @@
+"""Unit tests for Discord bot setup, slash commands, permissions, and UI views."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+from discord import app_commands
+import pytest
+
+from arrbot.arr_service import (
+    ArrServiceError,
+    DuplicateCheckResult,
+    LibraryItem,
+    MediaSearchResult,
+    QueueItem,
+    StatusOverview,
+)
+from arrbot.bot import ArrBot
+from arrbot.config import parse_config
+from arrbot.db import ApprovalActionType, ApprovalStatus, Database, RequestStatus
+from arrbot.permissions import is_admin
+from arrbot.views import ConfirmDeleteView, IncompleteRequestSelectView, MediaSelectView
+
+
+def _make_config(
+    tmp_path: Path,
+    *,
+    guild_id: int | None = 999,
+    require_for_requests: bool = False,
+    require_for_deletions: bool = False,
+    max_requests: int | None = 5,
+    max_gb: float | None = 50.0,
+):
+    data: dict = {
+        "discord": {
+            "token": "discord-token",
+            "admin_user_ids": [100],
+            "admin_role_ids": [500],
+        },
+        "radarr": {
+            "url": "http://radarr.local:7878",
+            "api_key": "r-key",
+            "root_folder": "/movies",
+        },
+        "sonarr": {
+            "url": "http://sonarr.local:8989",
+            "api_key": "s-key",
+            "root_folder": "/tv",
+        },
+        "approvals": {
+            "require_for_requests": require_for_requests,
+            "require_for_deletions": require_for_deletions,
+        },
+        "quotas": {
+            "window_days": 7,
+        },
+        "database": {"path": str(tmp_path / "bot_test.db")},
+    }
+    if guild_id is not None:
+        data["discord"]["guild_id"] = guild_id
+    if max_requests is not None:
+        data["quotas"]["max_requests_per_window"] = max_requests
+    if max_gb is not None:
+        data["quotas"]["max_gb_per_window"] = max_gb
+    return parse_config(data)
+
+
+def _make_user(user_id: int, name: str = "tester", role_ids: tuple[int, ...] = ()):
+    roles = [SimpleNamespace(id=rid) for rid in role_ids]
+    user = SimpleNamespace(id=user_id, name=name, roles=roles)
+    return user
+
+
+def _make_interaction(user, *, command_name: str = "test") -> SimpleNamespace:
+    response = SimpleNamespace()
+    response._done = False
+
+    async def _defer(*, ephemeral: bool = False):
+        response._done = True
+
+    async def _send_message(*args, **kwargs):
+        response._done = True
+
+    async def _edit_message(*args, **kwargs):
+        response._done = True
+
+    response.is_done = lambda: response._done
+    response.defer = AsyncMock(side_effect=_defer)
+    response.send_message = AsyncMock(side_effect=_send_message)
+    response.edit_message = AsyncMock(side_effect=_edit_message)
+
+    followup = SimpleNamespace(send=AsyncMock())
+    return SimpleNamespace(
+        user=user,
+        response=response,
+        followup=followup,
+        command=SimpleNamespace(name=command_name),
+    )
+
+
+def _make_mock_arr() -> SimpleNamespace:
+    return SimpleNamespace(
+        search=AsyncMock(return_value=[]),
+        check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
+        add_media=AsyncMock(),
+        list_library=AsyncMock(return_value=[]),
+        delete_media=AsyncMock(),
+        get_status_overview=AsyncMock(
+            return_value=StatusOverview(incomplete=[], completed=[])
+        ),
+        find_in_queue=AsyncMock(return_value=None),
+        remove_from_queue=AsyncMock(),
+        close=AsyncMock(),
+    )
+
+
+@pytest.fixture
+async def make_bot(tmp_path: Path):
+    created_bots: list[ArrBot] = []
+
+    async def _factory(**cfg_kwargs):
+        cfg = _make_config(tmp_path, **cfg_kwargs)
+        db = Database(cfg.database.path)
+        await db.initialize()
+        arr = _make_mock_arr()
+        dispatcher = AsyncMock()
+        bot = ArrBot(cfg, db=db, arr=arr, approval_dispatcher=dispatcher)
+        created_bots.append(bot)
+        return bot, arr, db, dispatcher
+
+    yield _factory
+
+    for bot in created_bots:
+        await bot.db.close()
+
+
+def test_is_admin_checks_user_and_role_ids(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    assert is_admin(_make_user(100), cfg) is True
+    assert is_admin(_make_user(200, role_ids=(500,)), cfg) is True
+    assert is_admin(_make_user(200, role_ids=(999,)), cfg) is False
+
+
+async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None:
+    bot, _, _, _ = await make_bot(guild_id=12345)
+    top_level = {cmd.name: cmd for cmd in bot.tree.get_commands()}
+    assert set(top_level) == {"request", "delete", "status"}
+
+    req_sub = {c.name for c in top_level["request"].commands}  # type: ignore[attr-defined]
+    del_sub = {c.name for c in top_level["delete"].commands}  # type: ignore[attr-defined]
+    assert req_sub == {"tv", "movies", "remove"}
+    assert del_sub == {"tv", "movie"}
+
+    bot.tree.copy_global_to = MagicMock()
+    bot.tree.sync = AsyncMock(return_value=[])
+    await bot.setup_hook()
+    bot.tree.copy_global_to.assert_called_once()
+    bot.tree.sync.assert_awaited_once()
+    assert bot.tree.sync.await_args.kwargs["guild"].id == 12345
+
+
+async def test_setup_hook_syncs_globally_when_no_guild_id(make_bot) -> None:
+    bot, _, _, _ = await make_bot(guild_id=None)
+    bot.tree.copy_global_to = MagicMock()
+    bot.tree.sync = AsyncMock(return_value=[])
+    await bot.setup_hook()
+    bot.tree.copy_global_to.assert_not_called()
+    bot.tree.sync.assert_awaited_once_with()
+
+
+async def test_request_movies_search_and_direct_submit(make_bot) -> None:
+    bot, arr, db, dispatcher = await make_bot(require_for_requests=False)
+    search_item = MediaSearchResult(
+        media_type="movie",
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        overview="Dreams.",
+        poster_url=None,
+        estimated_size_gb=12.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27205, "title": "Inception"},
+    )
+    arr.search.return_value = [search_item]
+    arr.add_media.return_value = LibraryItem(
+        media_type="movie",
+        arr_id=77,
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+    )
+
+    user = _make_user(201, "alice")
+    inter = _make_interaction(user, command_name="request movies")
+    await bot.handle_request_command(inter, media_type="movie", name="Inception")
+
+    arr.search.assert_awaited_once_with("movie", "Inception", limit=10)
+    sent_kwargs = inter.followup.send.await_args.kwargs
+    view = sent_kwargs["view"]
+    assert isinstance(view, MediaSelectView)
+
+    # Unauthorized user clicking select is rejected
+    stranger_inter = _make_interaction(_make_user(999, "stranger"))
+    view.select._values = ["0"]
+    await view.select.callback(stranger_inter)
+    stranger_inter.response.send_message.assert_awaited_once()
+    assert "Only the user" in stranger_inter.response.send_message.await_args.args[0]
+
+    # Requester selects option 0
+    select_inter = _make_interaction(user)
+    view.select._values = ["0"]
+    await view.select.callback(select_inter)
+
+    arr.add_media.assert_awaited_once_with("movie", search_item, skip_duplicate_check=True)
+    dispatcher.assert_not_awaited()
+    reqs = await db.list_requests(user_id=201)
+    assert len(reqs) == 1
+    assert reqs[0].arr_id == 77
+    assert reqs[0].status == RequestStatus.DOWNLOADING
+    assert "Requested **Inception**" in select_inter.response.edit_message.await_args.kwargs["content"]
+
+
+async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
+    bot, arr, db, dispatcher = await make_bot(require_for_requests=True)
+    search_item = MediaSearchResult(
+        media_type="tv",
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        overview="Office.",
+        poster_url=None,
+        estimated_size_gb=15.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tvdbId": 371980, "title": "Severance"},
+    )
+    arr.search.return_value = [search_item]
+
+    user = _make_user(201, "alice")
+    inter = _make_interaction(user)
+    await bot.handle_request_command(inter, media_type="tv", name="Severance")
+
+    view: MediaSelectView = inter.followup.send.await_args.kwargs["view"]
+    select_inter = _make_interaction(user)
+    view.select._values = ["0"]
+    await view.select.callback(select_inter)
+
+    arr.add_media.assert_not_awaited()
+    dispatcher.assert_awaited_once()
+    pending = await db.list_pending_approvals(action_type=ApprovalActionType.REQUEST)
+    assert len(pending) == 1
+    assert pending[0].title == "Severance"
+    reqs = await db.list_requests(user_id=201)
+    assert reqs[0].status == RequestStatus.PENDING_APPROVAL
+    assert "admin approval" in select_inter.response.edit_message.await_args.kwargs["content"]
+
+
+async def test_request_rejects_duplicate_and_quota_exceeded(make_bot) -> None:
+    bot, arr, db, _ = await make_bot(max_requests=1, max_gb=20.0)
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Existing",
+        external_id=1,
+        size_gb=10.0,
+        status=RequestStatus.COMPLETED,
+    )
+
+    # Duplicate in library
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="movie",
+            arr_id=5,
+            external_id=27205,
+            title="Inception",
+            year=2010,
+            size_on_disk_gb=10.0,
+            monitored=True,
+            has_file=True,
+        )
+    )
+    user = _make_user(201, "alice")
+    dup_inter = _make_interaction(user)
+    item = MediaSearchResult(
+        media_type="movie",
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=5.0,
+        in_library=True,
+        arr_id=5,
+        raw={"tmdbId": 27205, "title": "Inception"},
+    )
+    await bot._on_request_selected(dup_inter, media_type="movie", result=item)
+    assert "already in the library" in dup_inter.response.edit_message.await_args.kwargs["content"]
+
+    # Quota exceeded (already 1/1 requests)
+    arr.check_duplicate.return_value = DuplicateCheckResult()
+    quota_inter = _make_interaction(user)
+    await bot._on_request_selected(quota_inter, media_type="movie", result=item)
+    assert "Request limit reached" in quota_inter.response.edit_message.await_args.kwargs["content"]
+    arr.add_media.assert_not_awaited()
+
+
+async def test_delete_flow_confirm_and_approval_routing(make_bot) -> None:
+    bot, arr, db, dispatcher = await make_bot(require_for_deletions=True)
+    lib_item = LibraryItem(
+        media_type="movie",
+        arr_id=44,
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=12.0,
+        monitored=True,
+        has_file=True,
+    )
+    arr.list_library.return_value = [lib_item]
+
+    # Non-admin queues deletion for approval
+    regular = _make_user(201, "alice")
+    del_inter = _make_interaction(regular, command_name="delete movie")
+    await bot.handle_delete_command(del_inter, media_type="movie", name="incep")
+
+    select_view: MediaSelectView = del_inter.followup.send.await_args.kwargs["view"]
+    pick_inter = _make_interaction(regular)
+    select_view.select._values = ["0"]
+    await select_view.select.callback(pick_inter)
+
+    confirm_view: ConfirmDeleteView = pick_inter.response.edit_message.await_args.kwargs["view"]
+    assert isinstance(confirm_view, ConfirmDeleteView)
+
+    confirm_inter = _make_interaction(regular)
+    await confirm_view.confirm_button.callback(confirm_inter)
+
+    arr.delete_media.assert_not_awaited()
+    dispatcher.assert_awaited_once()
+    pending = await db.list_pending_approvals(action_type=ApprovalActionType.DELETE)
+    assert len(pending) == 1
+    assert pending[0].arr_id == 44
+
+    # Admin executes deletion immediately and updates active request status
+    req = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        arr_id=44,
+        status=RequestStatus.COMPLETED,
+    )
+    admin = _make_user(100, "admin_bob")
+    admin_confirm_inter = _make_interaction(admin)
+    await bot._on_delete_confirmed(admin_confirm_inter, lib_item)
+
+    arr.delete_media.assert_awaited_once_with("movie", 44, delete_files=True)
+    updated_req = await db.get_request(req.id)
+    assert updated_req is not None
+    assert updated_req.status == RequestStatus.DELETED
+
+
+async def test_status_command_builds_embed(make_bot) -> None:
+    bot, arr, db, _ = await make_bot()
+    arr.get_status_overview.return_value = StatusOverview(
+        incomplete=[
+            QueueItem(
+                media_type="movie",
+                queue_id=1,
+                arr_id=10,
+                external_id=100,
+                title="Dune",
+                status="downloading",
+                tracked_download_status="ok",
+                tracked_download_state="downloading",
+                size_gb=10.0,
+                sizeleft_gb=4.0,
+                progress_percent=60.0,
+                timeleft="00:05:00",
+            )
+        ],
+        completed=[
+            LibraryItem(
+                media_type="tv",
+                arr_id=20,
+                external_id=200,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=20.0,
+                monitored=True,
+                has_file=True,
+            )
+        ],
+    )
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Dune",
+        external_id=100,
+        size_gb=10.0,
+        status=RequestStatus.DOWNLOADING,
+    )
+
+    inter = _make_interaction(_make_user(201, "alice"), command_name="status")
+    await bot.handle_status_command(inter)
+
+    embed: discord.Embed = inter.followup.send.await_args.kwargs["embed"]
+    assert embed.title == "Media Status Overview"
+    field_values = "\n".join(f.value for f in embed.fields if f.value)
+    assert "Dune" in field_values
+    assert "Severance" in field_values
+    assert "1/5 requests" in (embed.footer.text or "")
+
+
+async def test_remove_incomplete_command_cancels_queue_db_and_approval(make_bot) -> None:
+    bot, arr, db, _ = await make_bot()
+    req_incomplete = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Pending Flick",
+        external_id=555,
+        arr_id=88,
+        status=RequestStatus.PENDING_APPROVAL,
+    )
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Done Flick",
+        external_id=556,
+        status=RequestStatus.COMPLETED,
+    )
+    approval = await db.create_approval(
+        action_type=ApprovalActionType.REQUEST,
+        requester_id=201,
+        requester_name="alice",
+        media_type="movie",
+        title="Pending Flick",
+        external_id=555,
+        request_id=req_incomplete.id,
+    )
+    arr.find_in_queue.return_value = QueueItem(
+        media_type="movie",
+        queue_id=901,
+        arr_id=88,
+        external_id=555,
+        title="Pending Flick",
+        status="queued",
+        tracked_download_status=None,
+        tracked_download_state=None,
+        size_gb=5.0,
+        sizeleft_gb=5.0,
+        progress_percent=0.0,
+        timeleft=None,
+    )
+
+    user = _make_user(201, "alice")
+    inter = _make_interaction(user, command_name="request remove")
+    await bot.handle_remove_incomplete_command(inter)
+
+    view: IncompleteRequestSelectView = inter.followup.send.await_args.kwargs["view"]
+    assert [r.id for r in view.requests] == [req_incomplete.id]
+
+    pick_inter = _make_interaction(user)
+    view.select._values = [str(req_incomplete.id)]
+    await view.select.callback(pick_inter)
+
+    arr.remove_from_queue.assert_awaited_once_with(
+        "movie", 901, remove_from_client=True
+    )
+    updated_req = await db.get_request(req_incomplete.id)
+    assert updated_req is not None
+    assert updated_req.status == RequestStatus.CANCELLED
+    updated_app = await db.get_approval(approval.id)
+    assert updated_app is not None
+    assert updated_app.status == ApprovalStatus.CANCELLED
+
+
+async def test_global_app_command_error_handler(make_bot) -> None:
+    bot, _, _, _ = await make_bot()
+
+    inter1 = _make_interaction(_make_user(201))
+    await bot.on_app_command_error(inter1, app_commands.CheckFailure("denied"))
+    assert "permission" in inter1.response.send_message.await_args.kwargs["content"]
+
+    inter2 = _make_interaction(_make_user(201))
+    err = app_commands.CommandInvokeError(
+        MagicMock(), ArrServiceError("radarr", "lookup", "boom")
+    )
+    await bot.on_app_command_error(inter2, err)
+    assert "radarr" in inter2.response.send_message.await_args.kwargs["content"]
+
+    inter3 = _make_interaction(_make_user(201), command_name="status")
+    unexpected = app_commands.CommandInvokeError(MagicMock(), RuntimeError("unexpected"))
+    await bot.on_app_command_error(inter3, unexpected)
+    assert "unexpected error" in inter3.response.send_message.await_args.kwargs["content"]

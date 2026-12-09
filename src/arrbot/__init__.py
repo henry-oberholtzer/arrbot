@@ -1,8 +1,38 @@
 """arrbot: Discord bot for requesting and managing media on Radarr and Sonarr."""
 
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Sequence
+
+from arrbot.bot import ArrBot
+from arrbot.config import ConfigError, load_config
+from arrbot.logger import get_logger, setup_logging
+
 __version__ = "0.1.0"
 
 
-def main() -> None:
-    """Entry point for the arrbot CLI."""
-    print("arrbot is initialized.")
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point loading configuration, logging, and starting the Discord bot."""
+    parser = argparse.ArgumentParser(description="Run the arrbot Discord bot.")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("config.toml"),
+        help="Path to the TOML configuration file (default: config.toml).",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}")
+        return 1
+
+    setup_logging(config.logging)
+    get_logger("cli").info("Starting arrbot using config=%s", args.config)
+
+    bot = ArrBot(config)
+    bot.run(config.discord.token, log_handler=None)
+    return 0
