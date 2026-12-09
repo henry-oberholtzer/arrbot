@@ -16,6 +16,7 @@ from arrbot.db import (
     PendingApproval,
     RequestStatus,
 )
+from arrbot.discord_notify import notify_user, resolve_channel, resolve_user
 from arrbot.logger import get_logger, log_api_error, log_approval_decision
 from arrbot.permissions import is_admin
 
@@ -135,36 +136,6 @@ class ApprovalWorkflow:
         self.arr = arr
         self._log = get_logger("approvals")
 
-    async def _resolve_channel(self, channel_id: int) -> Any | None:
-        channel = self.bot.get_channel(channel_id)
-        if channel is not None:
-            return channel
-        try:
-            return await self.bot.fetch_channel(channel_id)
-        except discord.DiscordException as exc:
-            log_api_error(
-                service="discord",
-                operation="fetch_channel",
-                error=exc,
-                context=f"channel_id={channel_id}",
-            )
-            return None
-
-    async def _resolve_user(self, user_id: int) -> Any | None:
-        user = self.bot.get_user(user_id)
-        if user is not None:
-            return user
-        try:
-            return await self.bot.fetch_user(user_id)
-        except discord.DiscordException as exc:
-            log_api_error(
-                service="discord",
-                operation="fetch_user",
-                error=exc,
-                user_id=user_id,
-            )
-            return None
-
     async def dispatch(self, approval: PendingApproval) -> None:
         """Send an approval prompt with Approve/Deny buttons to admins."""
         embed = build_approval_embed(approval)
@@ -173,7 +144,7 @@ class ApprovalWorkflow:
 
         channel_id = self.config.discord.notification_channel_id
         if channel_id is not None:
-            channel = await self._resolve_channel(channel_id)
+            channel = await resolve_channel(self.bot, channel_id)
             if channel is not None:
                 mentions = " ".join(
                     f"<@&{rid}>" for rid in self.config.discord.admin_role_ids
@@ -193,7 +164,7 @@ class ApprovalWorkflow:
                 return
 
         for admin_id in self.config.discord.admin_user_ids:
-            admin_user = await self._resolve_user(admin_id)
+            admin_user = await resolve_user(self.bot, admin_id)
             if admin_user is None:
                 continue
             try:
@@ -305,32 +276,13 @@ class ApprovalWorkflow:
         self, approval: PendingApproval, message: str
     ) -> None:
         """Notify the requester of the approval outcome via DM, falling back to channel."""
-        user = await self._resolve_user(approval.requester_id)
-        if user is not None:
-            try:
-                await user.send(message)
-                return
-            except discord.DiscordException as exc:
-                log_api_error(
-                    service="discord",
-                    operation="notify_requester_dm",
-                    error=exc,
-                    user_id=approval.requester_id,
-                )
-
-        channel_id = self.config.discord.notification_channel_id
-        if channel_id is not None:
-            channel = await self._resolve_channel(channel_id)
-            if channel is not None:
-                try:
-                    await channel.send(f"<@{approval.requester_id}> {message}")
-                except discord.DiscordException as exc:
-                    log_api_error(
-                        service="discord",
-                        operation="notify_requester_channel",
-                        error=exc,
-                        user_id=approval.requester_id,
-                    )
+        await notify_user(
+            self.bot,
+            self.config,
+            approval.requester_id,
+            message,
+            prefer_channel=False,
+        )
 
     async def handle_decision(
         self,

@@ -22,6 +22,7 @@ from arrbot.db import (
 )
 from arrbot.logger import get_logger, log_api_error, log_media_deletion, log_media_request
 from arrbot.permissions import is_admin
+from arrbot.poller import DownloadPoller
 from arrbot.quotas import QuotaService
 from arrbot.views import ConfirmDeleteView, IncompleteRequestSelectView, MediaSelectView
 
@@ -93,6 +94,9 @@ class ArrBot(commands.Bot):
         self.arr = arr or ArrService(config)
         self.quotas = QuotaService(config=config, db=self.db)
         self.approvals = ApprovalWorkflow(
+            bot=self, config=config, db=self.db, arr=self.arr
+        )
+        self.poller = DownloadPoller(
             bot=self, config=config, db=self.db, arr=self.arr
         )
         self.approval_dispatcher = approval_dispatcher or self.approvals.dispatch
@@ -197,8 +201,13 @@ class ArrBot(commands.Bot):
             await self.tree.sync()
             self._log.info("Synced global slash commands")
 
+    async def on_ready(self) -> None:
+        """Start background polling once connected to Discord."""
+        self.poller.start()
+
     async def close(self) -> None:
-        """Gracefully close external clients and database connections."""
+        """Gracefully stop background tasks and close external clients and DB."""
+        self.poller.stop()
         await self.arr.close()
         await self.db.close()
         await super().close()
