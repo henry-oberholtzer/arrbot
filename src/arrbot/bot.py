@@ -9,6 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from arrbot.approvals import ApprovalWorkflow
 from arrbot.arr_service import ArrService, ArrServiceError, LibraryItem, MediaSearchResult
 from arrbot.config import AppConfig
 from arrbot.db import (
@@ -89,7 +90,10 @@ class ArrBot(commands.Bot):
         self.config = config
         self.db = db or Database(config.database.path)
         self.arr = arr or ArrService(config)
-        self.approval_dispatcher = approval_dispatcher
+        self.approvals = ApprovalWorkflow(
+            bot=self, config=config, db=self.db, arr=self.arr
+        )
+        self.approval_dispatcher = approval_dispatcher or self.approvals.dispatch
         self._log = get_logger("bot")
         self._commands_registered = False
         self.register_commands()
@@ -148,8 +152,9 @@ class ArrBot(commands.Bot):
         self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:
-        """Initialize persistence and sync slash commands with Discord."""
+        """Initialize persistence, restore approval views, and sync slash commands."""
         await self.db.initialize()
+        await self.approvals.restore_pending_views()
         if self.config.discord.guild_id is not None:
             guild = discord.Object(id=self.config.discord.guild_id)
             self.tree.copy_global_to(guild=guild)
