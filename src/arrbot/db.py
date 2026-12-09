@@ -1,0 +1,647 @@
+"""Async SQLite persistence for media requests, approvals, and user quotas."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+
+VALID_MEDIA_TYPES = frozenset({"movie", "tv"})
+_UTC_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+class RequestStatus(StrEnum):
+    """Lifecycle states for a tracked media request."""
+
+    PENDING_APPROVAL = "pending_approval"
+    APPROVED = "approved"
+    DOWNLOADING = "downloading"
+    COMPLETED = "completed"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    DELETED = "deleted"
+    FAILED = "failed"
+
+
+class ApprovalActionType(StrEnum):
+    """Actions that can require admin approval."""
+
+    REQUEST = "request"
+    DELETE = "delete"
+
+
+class ApprovalStatus(StrEnum):
+    """Resolution states for a pending admin approval."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    DENIED = "denied"
+    CANCELLED = "cancelled"
+
+
+NON_QUOTA_STATUSES = (
+    RequestStatus.REJECTED,
+    RequestStatus.CANCELLED,
+    RequestStatus.FAILED,
+    RequestStatus.DELETED,
+)
+ACTIVE_REQUEST_STATUSES = (
+    RequestStatus.PENDING_APPROVAL,
+    RequestStatus.APPROVED,
+    RequestStatus.DOWNLOADING,
+    RequestStatus.COMPLETED,
+)
+
+
+class DatabaseError(Exception):
+    """Raised on invalid database state or operations."""
+
+
+@dataclass(frozen=True, slots=True)
+class MediaRequest:
+    """Persisted user media request record."""
+
+    id: int
+    user_id: int
+    username: str
+    media_type: str
+    title: str
+    external_id: int
+    arr_id: int | None
+    size_gb: float
+    status: RequestStatus
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PendingApproval:
+    """Persisted admin approval prompt record."""
+
+    id: int
+    action_type: ApprovalActionType
+    status: ApprovalStatus
+    requester_id: int
+    requester_name: str
+    media_type: str
+    title: str
+    external_id: int
+    arr_id: int | None
+    size_gb: float
+    request_id: int | None
+    message_id: int | None
+    channel_id: int | None
+    decided_by: int | None
+    decided_at: datetime | None
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class UserQuotaUsage:
+    """Aggregated request count and GB total for a user."""
+
+    user_id: int
+    request_count: int
+    total_gb: float
+    window_days: int | None
+
+
+_SCHEMA_SQL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS media_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    media_type TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
+    title TEXT NOT NULL,
+    external_id INTEGER NOT NULL,
+    arr_id INTEGER,
+    size_gb REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_requests_user_created
+    ON media_requests (user_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_media_requests_media_external
+    ON media_requests (media_type, external_id);
+
+CREATE INDEX IF NOT EXISTS idx_media_requests_status
+    ON media_requests (status);
+
+CREATE TABLE IF NOT EXISTS pending_approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_type TEXT NOT NULL CHECK (action_type IN ('request', 'delete')),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied', 'cancelled')),
+    requester_id INTEGER NOT NULL,
+    requester_name TEXT NOT NULL,
+    media_type TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
+    title TEXT NOT NULL,
+    external_id INTEGER NOT NULL,
+    arr_id INTEGER,
+    size_gb REAL NOT NULL DEFAULT 0.0,
+    request_id INTEGER REFERENCES media_requests(id) ON DELETE SET NULL,
+    message_id INTEGER,
+    channel_id INTEGER,
+    decided_by INTEGER,
+    decided_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_approvals_status
+    ON pending_approvals (status, created_at);
+"""
+
+
+def _utc_now(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
+
+
+def _format_dt(dt: datetime) -> str:
+    return _utc_now(dt).strftime(_UTC_FORMAT)
+
+
+def _parse_dt(raw: str) -> datetime:
+    return datetime.strptime(raw, _UTC_FORMAT).replace(tzinfo=timezone.utc)
+
+
+def _validate_media_type(media_type: str) -> str:
+    normalized = media_type.strip().lower()
+    if normalized not in VALID_MEDIA_TYPES:
+        raise ValueError(f"media_type must be 'movie' or 'tv', got {media_type!r}.")
+    return normalized
+
+
+def _row_to_request(row: aiosqlite.Row) -> MediaRequest:
+    return MediaRequest(
+        id=row["id"],
+        user_id=row["user_id"],
+        username=row["username"],
+        media_type=row["media_type"],
+        title=row["title"],
+        external_id=row["external_id"],
+        arr_id=row["arr_id"],
+        size_gb=float(row["size_gb"]),
+        status=RequestStatus(row["status"]),
+        created_at=_parse_dt(row["created_at"]),
+        updated_at=_parse_dt(row["updated_at"]),
+    )
+
+
+def _row_to_approval(row: aiosqlite.Row) -> PendingApproval:
+    decided_at = _parse_dt(row["decided_at"]) if row["decided_at"] else None
+    return PendingApproval(
+        id=row["id"],
+        action_type=ApprovalActionType(row["action_type"]),
+        status=ApprovalStatus(row["status"]),
+        requester_id=row["requester_id"],
+        requester_name=row["requester_name"],
+        media_type=row["media_type"],
+        title=row["title"],
+        external_id=row["external_id"],
+        arr_id=row["arr_id"],
+        size_gb=float(row["size_gb"]),
+        request_id=row["request_id"],
+        message_id=row["message_id"],
+        channel_id=row["channel_id"],
+        decided_by=row["decided_by"],
+        decided_at=decided_at,
+        created_at=_parse_dt(row["created_at"]),
+    )
+
+
+class Database:
+    """Async SQLite repository managing requests, approvals, and user quotas."""
+
+    def __init__(self, path: str | Path = "arrbot.db") -> None:
+        self._path = str(path)
+        self._conn: aiosqlite.Connection | None = None
+
+    async def __aenter__(self) -> Database:
+        await self.initialize()
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.close()
+
+    def _require_conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise DatabaseError("Database is not initialized. Call initialize() first.")
+        return self._conn
+
+    async def initialize(self) -> None:
+        """Open the SQLite connection and ensure schema tables/indexes exist."""
+        if self._conn is not None:
+            return
+        if self._path != ":memory:":
+            Path(self._path).parent.mkdir(parents=True, exist_ok=True)
+        conn = await aiosqlite.connect(self._path)
+        conn.row_factory = aiosqlite.Row
+        await conn.executescript(_SCHEMA_SQL)
+        await conn.commit()
+        self._conn = conn
+
+    async def close(self) -> None:
+        """Close the underlying SQLite connection if open."""
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    async def create_request(
+        self,
+        *,
+        user_id: int,
+        username: str,
+        media_type: str,
+        title: str,
+        external_id: int,
+        arr_id: int | None = None,
+        size_gb: float = 0.0,
+        status: RequestStatus | str = RequestStatus.PENDING_APPROVAL,
+        created_at: datetime | None = None,
+    ) -> MediaRequest:
+        """Insert and return a new media request record."""
+        if size_gb < 0:
+            raise ValueError("size_gb cannot be negative.")
+        conn = self._require_conn()
+        normalized_type = _validate_media_type(media_type)
+        resolved_status = RequestStatus(status)
+        timestamp = _format_dt(_utc_now(created_at))
+
+        cursor = await conn.execute(
+            """
+            INSERT INTO media_requests (
+                user_id, username, media_type, title, external_id,
+                arr_id, size_gb, status, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                username,
+                normalized_type,
+                title,
+                external_id,
+                arr_id,
+                float(size_gb),
+                resolved_status.value,
+                timestamp,
+                timestamp,
+            ),
+        )
+        await conn.commit()
+        assert cursor.lastrowid is not None
+        created = await self.get_request(cursor.lastrowid)
+        assert created is not None
+        return created
+
+    async def get_request(self, request_id: int) -> MediaRequest | None:
+        """Fetch a single media request by primary key."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM media_requests WHERE id = ?", (request_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return _row_to_request(row) if row is not None else None
+
+    async def find_active_request(
+        self, *, media_type: str, external_id: int
+    ) -> MediaRequest | None:
+        """Return the latest active (non-terminal) request for a media item."""
+        conn = self._require_conn()
+        normalized_type = _validate_media_type(media_type)
+        placeholders = ", ".join("?" for _ in ACTIVE_REQUEST_STATUSES)
+        params: list[Any] = [
+            normalized_type,
+            external_id,
+            *(s.value for s in ACTIVE_REQUEST_STATUSES),
+        ]
+        async with conn.execute(
+            f"""
+            SELECT * FROM media_requests
+            WHERE media_type = ? AND external_id = ? AND status IN ({placeholders})
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            params,
+        ) as cursor:
+            row = await cursor.fetchone()
+        return _row_to_request(row) if row is not None else None
+
+    async def list_requests(
+        self,
+        *,
+        user_id: int | None = None,
+        status: RequestStatus | str | None = None,
+        media_type: str | None = None,
+        limit: int = 50,
+    ) -> list[MediaRequest]:
+        """List media requests filtered by optional user, status, and media type."""
+        if limit <= 0:
+            raise ValueError("limit must be positive.")
+        conn = self._require_conn()
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(RequestStatus(status).value)
+        if media_type is not None:
+            clauses.append("media_type = ?")
+            params.append(_validate_media_type(media_type))
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        async with conn.execute(
+            f"SELECT * FROM media_requests {where} ORDER BY created_at DESC, id DESC LIMIT ?",
+            params,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_request(row) for row in rows]
+
+    async def update_request_status(
+        self,
+        request_id: int,
+        status: RequestStatus | str,
+        *,
+        arr_id: int | None = None,
+        size_gb: float | None = None,
+        updated_at: datetime | None = None,
+    ) -> MediaRequest | None:
+        """Update a media request's status and optional arr_id/size_gb metadata."""
+        if size_gb is not None and size_gb < 0:
+            raise ValueError("size_gb cannot be negative.")
+        conn = self._require_conn()
+        resolved_status = RequestStatus(status)
+        timestamp = _format_dt(_utc_now(updated_at))
+
+        updates = ["status = ?", "updated_at = ?"]
+        params: list[Any] = [resolved_status.value, timestamp]
+        if arr_id is not None:
+            updates.append("arr_id = ?")
+            params.append(arr_id)
+        if size_gb is not None:
+            updates.append("size_gb = ?")
+            params.append(float(size_gb))
+
+        params.append(request_id)
+        cursor = await conn.execute(
+            f"UPDATE media_requests SET {', '.join(updates)} WHERE id = ?",
+            params,
+        )
+        await conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        return await self.get_request(request_id)
+
+    async def delete_request(self, request_id: int) -> bool:
+        """Remove a media request record by ID. Returns True if a row was deleted."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "DELETE FROM media_requests WHERE id = ?", (request_id,)
+        )
+        await conn.commit()
+        return cursor.rowcount > 0
+
+    async def create_approval(
+        self,
+        *,
+        action_type: ApprovalActionType | str,
+        requester_id: int,
+        requester_name: str,
+        media_type: str,
+        title: str,
+        external_id: int,
+        arr_id: int | None = None,
+        size_gb: float = 0.0,
+        request_id: int | None = None,
+        message_id: int | None = None,
+        channel_id: int | None = None,
+        created_at: datetime | None = None,
+    ) -> PendingApproval:
+        """Create a new pending admin approval action."""
+        if size_gb < 0:
+            raise ValueError("size_gb cannot be negative.")
+        conn = self._require_conn()
+        resolved_action = ApprovalActionType(action_type)
+        normalized_type = _validate_media_type(media_type)
+        timestamp = _format_dt(_utc_now(created_at))
+
+        cursor = await conn.execute(
+            """
+            INSERT INTO pending_approvals (
+                action_type, status, requester_id, requester_name, media_type,
+                title, external_id, arr_id, size_gb, request_id,
+                message_id, channel_id, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                resolved_action.value,
+                ApprovalStatus.PENDING.value,
+                requester_id,
+                requester_name,
+                normalized_type,
+                title,
+                external_id,
+                arr_id,
+                float(size_gb),
+                request_id,
+                message_id,
+                channel_id,
+                timestamp,
+            ),
+        )
+        await conn.commit()
+        assert cursor.lastrowid is not None
+        created = await self.get_approval(cursor.lastrowid)
+        assert created is not None
+        return created
+
+    async def get_approval(self, approval_id: int) -> PendingApproval | None:
+        """Fetch a single approval record by ID."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM pending_approvals WHERE id = ?", (approval_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return _row_to_approval(row) if row is not None else None
+
+    async def set_approval_message(
+        self, approval_id: int, *, message_id: int, channel_id: int
+    ) -> PendingApproval | None:
+        """Attach Discord message/channel IDs to an existing approval record."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "UPDATE pending_approvals SET message_id = ?, channel_id = ? WHERE id = ?",
+            (message_id, channel_id, approval_id),
+        )
+        await conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        return await self.get_approval(approval_id)
+
+    async def list_pending_approvals(
+        self, *, action_type: ApprovalActionType | str | None = None
+    ) -> list[PendingApproval]:
+        """List all unresolved (pending) approval actions oldest-first."""
+        conn = self._require_conn()
+        clauses = ["status = ?"]
+        params: list[Any] = [ApprovalStatus.PENDING.value]
+        if action_type is not None:
+            clauses.append("action_type = ?")
+            params.append(ApprovalActionType(action_type).value)
+
+        async with conn.execute(
+            f"""
+            SELECT * FROM pending_approvals
+            WHERE {' AND '.join(clauses)}
+            ORDER BY created_at ASC, id ASC
+            """,
+            params,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_approval(row) for row in rows]
+
+    async def resolve_approval(
+        self,
+        approval_id: int,
+        *,
+        decision: ApprovalStatus | str,
+        decided_by: int,
+        decided_at: datetime | None = None,
+    ) -> PendingApproval | None:
+        """Resolve a pending approval as approved, denied, or cancelled."""
+        resolved_decision = ApprovalStatus(decision)
+        if resolved_decision == ApprovalStatus.PENDING:
+            raise ValueError("Approval decision cannot be 'pending'.")
+
+        conn = self._require_conn()
+        existing = await self.get_approval(approval_id)
+        if existing is None:
+            return None
+        if existing.status != ApprovalStatus.PENDING:
+            raise DatabaseError(
+                f"Approval {approval_id} is already resolved with status '{existing.status.value}'."
+            )
+
+        timestamp = _format_dt(_utc_now(decided_at))
+        await conn.execute(
+            """
+            UPDATE pending_approvals
+            SET status = ?, decided_by = ?, decided_at = ?
+            WHERE id = ? AND status = ?
+            """,
+            (
+                resolved_decision.value,
+                decided_by,
+                timestamp,
+                approval_id,
+                ApprovalStatus.PENDING.value,
+            ),
+        )
+        await conn.commit()
+        return await self.get_approval(approval_id)
+
+    async def get_user_quota_usage(
+        self,
+        user_id: int,
+        *,
+        window_days: int,
+        now: datetime | None = None,
+    ) -> UserQuotaUsage:
+        """Compute rolling-window request count and cumulative GB for one user.
+
+        Excludes rejected, cancelled, failed, and deleted requests from quota totals.
+        """
+        if window_days <= 0:
+            raise ValueError("window_days must be positive.")
+        conn = self._require_conn()
+        cutoff = _format_dt(_utc_now(now) - timedelta(days=window_days))
+        excluded_placeholders = ", ".join("?" for _ in NON_QUOTA_STATUSES)
+        params: list[Any] = [
+            user_id,
+            cutoff,
+            *(s.value for s in NON_QUOTA_STATUSES),
+        ]
+
+        async with conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS request_count,
+                COALESCE(SUM(size_gb), 0.0) AS total_gb
+            FROM media_requests
+            WHERE user_id = ?
+              AND created_at >= ?
+              AND status NOT IN ({excluded_placeholders})
+            """,
+            params,
+        ) as cursor:
+            row = await cursor.fetchone()
+
+        assert row is not None
+        return UserQuotaUsage(
+            user_id=user_id,
+            request_count=int(row["request_count"]),
+            total_gb=float(row["total_gb"]),
+            window_days=window_days,
+        )
+
+    async def get_all_user_request_counts(
+        self,
+        *,
+        window_days: int | None = None,
+        now: datetime | None = None,
+    ) -> list[UserQuotaUsage]:
+        """Return per-user request counts and GB totals, optionally scoped to a window."""
+        if window_days is not None and window_days <= 0:
+            raise ValueError("window_days must be positive.")
+        conn = self._require_conn()
+        excluded_placeholders = ", ".join("?" for _ in NON_QUOTA_STATUSES)
+        clauses = [f"status NOT IN ({excluded_placeholders})"]
+        params: list[Any] = [s.value for s in NON_QUOTA_STATUSES]
+
+        if window_days is not None:
+            cutoff = _format_dt(_utc_now(now) - timedelta(days=window_days))
+            clauses.append("created_at >= ?")
+            params.append(cutoff)
+
+        async with conn.execute(
+            f"""
+            SELECT
+                user_id,
+                COUNT(*) AS request_count,
+                COALESCE(SUM(size_gb), 0.0) AS total_gb
+            FROM media_requests
+            WHERE {' AND '.join(clauses)}
+            GROUP BY user_id
+            ORDER BY request_count DESC, total_gb DESC, user_id ASC
+            """,
+            params,
+        ) as cursor:
+            rows = await cursor.fetchall()
+
+        return [
+            UserQuotaUsage(
+                user_id=int(row["user_id"]),
+                request_count=int(row["request_count"]),
+                total_gb=float(row["total_gb"]),
+                window_days=window_days,
+            )
+            for row in rows
+        ]
