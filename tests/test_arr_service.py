@@ -1,0 +1,452 @@
+"""Unit tests for the Radarr and Sonarr service layer with mocked pyarr clients."""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+from pyarr.exceptions import PyarrConnectionError, PyarrRecordNotFound
+import pytest
+
+from arrbot.arr_service import (
+    ArrService,
+    ArrServiceError,
+    DuplicateMediaError,
+    parse_arr_url,
+)
+from arrbot.config import parse_config
+
+
+def _test_config():
+    return parse_config(
+        {
+            "discord": {"token": "token"},
+            "radarr": {
+                "url": "http://radarr.local:7878",
+                "api_key": "r-key",
+                "root_folder": "/movies",
+                "quality_profile_id": 4,
+            },
+            "sonarr": {
+                "url": "https://sonarr.local",
+                "api_key": "s-key",
+                "root_folder": "/tv",
+                "quality_profile_id": 7,
+            },
+        }
+    )
+
+
+def _make_mock_radarr() -> SimpleNamespace:
+    return SimpleNamespace(
+        movie=SimpleNamespace(
+            lookup=AsyncMock(return_value=[]),
+            get=AsyncMock(return_value=[]),
+            add=AsyncMock(return_value={}),
+            delete=AsyncMock(return_value=None),
+        ),
+        queue=SimpleNamespace(
+            get=AsyncMock(return_value={"records": [], "totalRecords": 0}),
+            delete=AsyncMock(return_value=None),
+        ),
+        history=SimpleNamespace(
+            get=AsyncMock(return_value={"records": []}),
+        ),
+        __aexit__=AsyncMock(return_value=None),
+    )
+
+
+def _make_mock_sonarr() -> SimpleNamespace:
+    return SimpleNamespace(
+        series=SimpleNamespace(
+            lookup=AsyncMock(return_value=[]),
+            get=AsyncMock(return_value=[]),
+            add=AsyncMock(return_value={}),
+            delete=AsyncMock(return_value=True),
+        ),
+        queue=SimpleNamespace(
+            get=AsyncMock(return_value={"records": [], "totalRecords": 0}),
+            delete=AsyncMock(return_value=None),
+        ),
+        history=SimpleNamespace(
+            get=AsyncMock(return_value={"records": []}),
+        ),
+        __aexit__=AsyncMock(return_value=None),
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://localhost:7878", ("localhost", 7878, False, "")),
+        ("https://radarr.example.com", ("radarr.example.com", 443, True, "")),
+        ("http://media.local", ("media.local", 80, False, "")),
+        ("https://example.com/sonarr/", ("example.com", 443, True, "sonarr")),
+    ],
+)
+def test_parse_arr_url(url: str, expected: tuple[str, int, bool, str]) -> None:
+    assert parse_arr_url(url) == expected
+
+
+def test_parse_arr_url_rejects_invalid() -> None:
+    with pytest.raises(ValueError, match="Invalid \\*arr URL"):
+        parse_arr_url("ftp://bad-host")
+
+
+async def test_search_normalizes_movies_and_tv_series() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+
+    radarr.movie.lookup.return_value = [
+        {
+            "tmdbId": 27205,
+            "title": "Inception",
+            "year": 2010,
+            "overview": "  Dream within a dream.  ",
+            "remotePoster": "https://img/inception.jpg",
+            "sizeOnDisk": 10 * 1024**3,
+        },
+        {
+            "id": 9,
+            "tmdbId": 157336,
+            "title": "Interstellar",
+            "year": 2014,
+            "images": [{"coverType": "poster", "remoteUrl": "https://img/inter.jpg"}],
+            "sizeOnDisk": 0,
+        },
+    ]
+    sonarr.series.lookup.return_value = [
+        {
+            "tvdbId": 371980,
+            "title": "Severance",
+            "year": 2022,
+            "overview": "Work-life split.",
+            "images": [{"coverType": "poster", "url": "https://img/sev.jpg"}],
+            "statistics": {"sizeOnDisk": int(25.5 * 1024**3)},
+        }
+    ]
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    movies = await service.search("movie", "Inception", limit=2)
+    assert len(movies) == 2
+    assert movies[0].external_id == 27205
+    assert movies[0].overview == "Dream within a dream."
+    assert movies[0].poster_url == "https://img/inception.jpg"
+    assert movies[0].estimated_size_gb == 10.0
+    assert movies[0].in_library is False
+    assert movies[1].in_library is True
+    assert movies[1].arr_id == 9
+    assert movies[1].poster_url == "https://img/inter.jpg"
+
+    shows = await service.search("tv", "Severance")
+    assert len(shows) == 1
+    assert shows[0].media_type == "tv"
+    assert shows[0].external_id == 371980
+    assert shows[0].estimated_size_gb == 25.5
+    assert shows[0].poster_url == "https://img/sev.jpg"
+
+
+async def test_search_validation_errors() -> None:
+    service = ArrService(
+        _test_config(), radarr_client=_make_mock_radarr(), sonarr_client=_make_mock_sonarr()
+    )
+    with pytest.raises(ValueError, match="empty"):
+        await service.search("movie", "   ")
+    with pytest.raises(ValueError, match="limit"):
+        await service.search("movie", "Dune", limit=0)
+    with pytest.raises(ValueError, match="media_type"):
+        await service.search("music", "Dune")
+
+
+async def test_find_in_library_handles_not_found_and_found() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+
+    radarr.movie.get.side_effect = PyarrRecordNotFound("missing")
+    sonarr.series.get.return_value = [
+        {
+            "id": 15,
+            "tvdbId": 371980,
+            "title": "Severance",
+            "year": 2022,
+            "monitored": True,
+            "statistics": {"sizeOnDisk": 5 * 1024**3, "episodeFileCount": 9},
+        }
+    ]
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    assert await service.find_in_library("movie", 27205) is None
+    found_tv = await service.find_in_library("tv", 371980)
+    assert found_tv is not None
+    assert found_tv.arr_id == 15
+    assert found_tv.has_file is True
+    assert found_tv.size_on_disk_gb == 5.0
+    sonarr.series.get.assert_awaited_once_with(item_id=371980, tvdb=True)
+
+
+async def test_add_media_detects_duplicates_in_library_and_queue() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+
+    # Case 1: movie already in Radarr library
+    radarr.movie.get.return_value = [
+        {
+            "id": 3,
+            "tmdbId": 27205,
+            "title": "Inception",
+            "year": 2010,
+            "hasFile": True,
+            "monitored": True,
+        }
+    ]
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    with pytest.raises(DuplicateMediaError, match="already in the library"):
+        await service.add_media("movie", {"tmdbId": 27205, "title": "Inception"})
+    radarr.movie.add.assert_not_awaited()
+
+    # Case 2: series not in library, but already in Sonarr active queue
+    sonarr.series.get.return_value = []
+    sonarr.queue.get.return_value = {
+        "totalRecords": 1,
+        "records": [
+            {
+                "id": 88,
+                "seriesId": 12,
+                "series": {"id": 12, "tvdbId": 371980, "title": "Severance"},
+                "status": "downloading",
+                "size": 2 * 1024**3,
+                "sizeleft": 1 * 1024**3,
+            }
+        ],
+    }
+
+    with pytest.raises(DuplicateMediaError, match="already in the download queue"):
+        await service.add_media("tv", {"tvdbId": 371980, "title": "Severance"})
+    sonarr.series.add.assert_not_awaited()
+
+
+async def test_add_media_submits_movie_and_series_with_config() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+
+    radarr.movie.add.return_value = {
+        "id": 101,
+        "tmdbId": 438631,
+        "title": "Dune",
+        "year": 2021,
+        "monitored": True,
+        "hasFile": False,
+    }
+    sonarr.series.add.return_value = {
+        "id": 202,
+        "tvdbId": 332179,
+        "title": "Dark",
+        "year": 2017,
+        "monitored": True,
+        "statistics": {"episodeFileCount": 0, "sizeOnDisk": 0},
+    }
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    raw_movie = {"tmdbId": 438631, "title": "Dune"}
+    added_movie = await service.add_media("movie", raw_movie)
+    assert added_movie.arr_id == 101
+    assert added_movie.title == "Dune"
+    radarr.movie.add.assert_awaited_once_with(
+        raw_movie,
+        root_dir="/movies",
+        quality_profile_id=4,
+        monitored=True,
+        search_for_movie=True,
+    )
+
+    raw_series = {"tvdbId": 332179, "title": "Dark"}
+    added_series = await service.add_media("tv", raw_series)
+    assert added_series.arr_id == 202
+    assert added_series.title == "Dark"
+    sonarr.series.add.assert_awaited_once_with(
+        raw_series,
+        quality_profile_id=7,
+        language_profile_id=1,
+        root_dir="/tv",
+        monitored=True,
+        search_for_missing_episodes=True,
+    )
+
+
+async def test_delete_media_and_remove_from_queue() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    await service.delete_media("movie", 11, delete_files=True, add_exclusion=True)
+    radarr.movie.delete.assert_awaited_once_with(
+        item_id=11, delete_files=True, add_exclusion=True
+    )
+
+    await service.delete_media("tv", 22, delete_files=False, add_exclusion=False)
+    sonarr.series.delete.assert_awaited_once_with(
+        item_id=22, delete_files=False, add_exclusion=False
+    )
+
+    await service.remove_from_queue(
+        "movie", 55, remove_from_client=True, blocklist=True
+    )
+    radarr.queue.delete.assert_awaited_once_with(
+        item_id=55, remove_from_client=True, blocklist=True
+    )
+
+
+async def test_queue_filtering_pagination_history_and_status_overview() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+
+    # 2 pages on radarr queue + completed item that should be filtered out by default
+    radarr.queue.get.side_effect = [
+        {
+            "totalRecords": 101,
+            "records": [
+                {
+                    "id": 1,
+                    "movieId": 10,
+                    "movie": {"id": 10, "tmdbId": 100, "title": "Downloading Movie"},
+                    "status": "downloading",
+                    "trackedDownloadStatus": "ok",
+                    "trackedDownloadState": "downloading",
+                    "size": 4 * 1024**3,
+                    "sizeleft": 1 * 1024**3,
+                    "timeleft": "00:10:00",
+                },
+                {
+                    "id": 2,
+                    "movieId": 11,
+                    "title": "Already Imported",
+                    "status": "completed",
+                    "trackedDownloadState": "imported",
+                    "size": 2 * 1024**3,
+                    "sizeleft": 0,
+                },
+            ],
+        },
+        {
+            "totalRecords": 101,
+            "records": [
+                {
+                    "id": 3,
+                    "movieId": 12,
+                    "title": "Page 2 Queued",
+                    "status": "queued",
+                    "size": 2 * 1024**3,
+                    "sizeleft": 2 * 1024**3,
+                }
+            ],
+        },
+    ]
+    sonarr.queue.get.return_value = {
+        "totalRecords": 1,
+        "records": [
+            {
+                "id": 4,
+                "seriesId": 20,
+                "series": {"id": 20, "tvdbId": 200, "title": "Severance"},
+                "status": "downloading",
+                "size": 8 * 1024**3,
+                "sizeleft": 4 * 1024**3,
+            }
+        ],
+    }
+
+    radarr.movie.get.return_value = [
+        {"id": 50, "tmdbId": 500, "title": "Completed Movie", "hasFile": True},
+        {"id": 10, "tmdbId": 100, "title": "Downloading Movie", "hasFile": False},
+    ]
+    sonarr.series.get.return_value = [
+        {
+            "id": 60,
+            "tvdbId": 600,
+            "title": "Completed Show",
+            "statistics": {"episodeFileCount": 8},
+        }
+    ]
+    radarr.history.get.return_value = {
+        "records": [
+            {
+                "id": 7,
+                "movieId": 50,
+                "movie": {"title": "Completed Movie"},
+                "eventType": "downloadFolderImported",
+                "date": "2026-12-08T19:00:00Z",
+            },
+            {
+                "id": 8,
+                "movieId": 10,
+                "movie": {"title": "Downloading Movie"},
+                "eventType": "grabbed",
+                "date": "2026-12-08T19:30:00Z",
+            },
+        ]
+    }
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    incomplete = await service.get_queue()
+    assert [(q.queue_id, q.progress_percent) for q in incomplete] == [
+        (1, 75.0),
+        (3, 0.0),
+        (4, 50.0),
+    ]
+
+    # Reset side_effect for second call including completed items
+    radarr.queue.get.side_effect = None
+    radarr.queue.get.return_value = {
+        "totalRecords": 1,
+        "records": [
+            {
+                "id": 2,
+                "movieId": 11,
+                "title": "Already Imported",
+                "status": "completed",
+                "trackedDownloadState": "imported",
+                "size": 2 * 1024**3,
+                "sizeleft": 0,
+            }
+        ],
+    }
+    all_movies_queue = await service.get_queue("movie", include_completed=True)
+    assert [q.queue_id for q in all_movies_queue] == [2]
+
+    radarr.queue.get.return_value = {"totalRecords": 0, "records": []}
+    overview = await service.get_status_overview()
+    assert [q.queue_id for q in overview.incomplete] == [4]
+    assert [c.title for c in overview.completed] == ["Completed Movie", "Completed Show"]
+
+    imported_history = await service.get_history(
+        "movie", event_type="downloadFolderImported"
+    )
+    assert len(imported_history) == 1
+    assert imported_history[0].title == "Completed Movie"
+
+
+async def test_api_errors_wrap_and_log(caplog: pytest.LogCaptureFixture) -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    radarr.movie.lookup.side_effect = PyarrConnectionError("connection refused")
+    sonarr.queue.get.side_effect = httpx.ReadTimeout("timed out")
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    with caplog.at_level(logging.ERROR, logger="arrbot"):
+        with pytest.raises(ArrServiceError, match="radarr.lookup failed"):
+            await service.search("movie", "Inception")
+
+        with pytest.raises(ArrServiceError, match="sonarr.get_queue failed"):
+            await service.get_queue("tv")
+
+    assert len(caplog.records) == 2
+    assert "service='radarr'" in caplog.records[0].getMessage()
+    assert "service='sonarr'" in caplog.records[1].getMessage()
