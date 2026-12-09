@@ -1,0 +1,32 @@
+[project]
+name = "arrbot"
+version = "0.1.0"
+description = "Discord bot for requesting and managing media on your arr stack."
+readme = "README.md"
+authors = [
+    { name = "Henry", email = "henryoberholtzer@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "aiosqlite>=0.22.1",
+    "discord-py>=2.7.1",
+    "pyarr>=6.9.0",
+]
+
+[project.scripts]
+arrbot = "arrbot:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
