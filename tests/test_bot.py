@@ -147,12 +147,14 @@ def test_is_admin_checks_user_and_role_ids(tmp_path: Path) -> None:
 async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None:
     bot, _, _, _ = await make_bot(guild_id=12345)
     top_level = {cmd.name: cmd for cmd in bot.tree.get_commands()}
-    assert set(top_level) == {"request", "delete", "status"}
+    assert set(top_level) == {"request", "delete", "status", "requests"}
 
     req_sub = {c.name for c in top_level["request"].commands}  # type: ignore[attr-defined]
     del_sub = {c.name for c in top_level["delete"].commands}  # type: ignore[attr-defined]
+    reqs_sub = {c.name for c in top_level["requests"].commands}  # type: ignore[attr-defined]
     assert req_sub == {"tv", "movies", "remove"}
     assert del_sub == {"tv", "movie"}
+    assert reqs_sub == {"me", "users"}
 
     bot.tree.copy_global_to = MagicMock()
     bot.tree.sync = AsyncMock(return_value=[])

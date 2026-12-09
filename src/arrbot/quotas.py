@@ -1,0 +1,158 @@
+"""Rolling-window quota evaluation and per-user request tracking helpers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from arrbot.config import AppConfig
+from arrbot.db import Database, MediaRequest, UserQuotaUsage
+from arrbot.permissions import is_admin
+
+
+@dataclass(frozen=True, slots=True)
+class QuotaDecision:
+    """Outcome of checking a user's quota before accepting a new request."""
+
+    allowed: bool
+    bypassed: bool
+    reason: str | None
+    usage: UserQuotaUsage
+    remaining_requests: int | None
+    remaining_gb: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class UserTrackingSummary:
+    """Detailed request history and quota status for a single user."""
+
+    usage: UserQuotaUsage
+    requests: list[MediaRequest]
+    remaining_requests: int | None
+    remaining_gb: float | None
+
+
+class QuotaService:
+    """Evaluates rolling-window request/GB quotas and aggregates user tracking data."""
+
+    def __init__(self, *, config: AppConfig, db: Database) -> None:
+        self._config = config
+        self._db = db
+
+    def _remaining(self, usage: UserQuotaUsage) -> tuple[int | None, float | None]:
+        quotas = self._config.quotas
+        rem_reqs = (
+            max(0, quotas.max_requests_per_window - usage.request_count)
+            if quotas.max_requests_per_window is not None
+            else None
+        )
+        rem_gb = (
+            max(0.0, round(quotas.max_gb_per_window - usage.total_gb, 2))
+            if quotas.max_gb_per_window is not None
+            else None
+        )
+        return rem_reqs, rem_gb
+
+    async def evaluate_request(
+        self,
+        user: Any,
+        *,
+        additional_gb: float = 0.0,
+        now: datetime | None = None,
+    ) -> QuotaDecision:
+        """Check whether a user is within configured request count and GB limits."""
+        if additional_gb < 0:
+            raise ValueError("additional_gb cannot be negative.")
+
+        quotas = self._config.quotas
+        usage = await self._db.get_user_quota_usage(
+            user.id, window_days=quotas.window_days, now=now
+        )
+        rem_reqs, rem_gb = self._remaining(usage)
+
+        if is_admin(user, self._config):
+            return QuotaDecision(
+                allowed=True,
+                bypassed=True,
+                reason=None,
+                usage=usage,
+                remaining_requests=rem_reqs,
+                remaining_gb=rem_gb,
+            )
+
+        if (
+            quotas.max_requests_per_window is not None
+            and usage.request_count + 1 > quotas.max_requests_per_window
+        ):
+            return QuotaDecision(
+                allowed=False,
+                bypassed=False,
+                reason=(
+                    f"Request limit reached: {usage.request_count}/{quotas.max_requests_per_window} "
+                    f"requests in the last {quotas.window_days} days."
+                ),
+                usage=usage,
+                remaining_requests=0,
+                remaining_gb=rem_gb,
+            )
+
+        if quotas.max_gb_per_window is not None:
+            projected_gb = round(usage.total_gb + additional_gb, 6)
+            limit_gb = round(quotas.max_gb_per_window, 6)
+            already_at_or_over = round(usage.total_gb, 6) >= limit_gb
+            if already_at_or_over or projected_gb > limit_gb:
+                return QuotaDecision(
+                    allowed=False,
+                    bypassed=False,
+                    reason=(
+                        f"Storage quota exceeded: {usage.total_gb:.1f} GB used + "
+                        f"{additional_gb:.1f} GB > {quotas.max_gb_per_window:.1f} GB limit "
+                        f"over {quotas.window_days} days."
+                    ),
+                    usage=usage,
+                    remaining_requests=rem_reqs,
+                    remaining_gb=0.0 if already_at_or_over else rem_gb,
+                )
+
+        return QuotaDecision(
+            allowed=True,
+            bypassed=False,
+            reason=None,
+            usage=usage,
+            remaining_requests=rem_reqs,
+            remaining_gb=rem_gb,
+        )
+
+    async def get_user_summary(
+        self,
+        user_id: int,
+        *,
+        status: str | None = None,
+        limit: int = 15,
+        now: datetime | None = None,
+    ) -> UserTrackingSummary:
+        """Return rolling-window quota usage and recent requests for one user."""
+        usage = await self._db.get_user_quota_usage(
+            user_id, window_days=self._config.quotas.window_days, now=now
+        )
+        requests = await self._db.list_requests(
+            user_id=user_id, status=status, limit=limit
+        )
+        rem_reqs, rem_gb = self._remaining(usage)
+        return UserTrackingSummary(
+            usage=usage,
+            requests=requests,
+            remaining_requests=rem_reqs,
+            remaining_gb=rem_gb,
+        )
+
+    async def get_all_users_summary(
+        self,
+        *,
+        all_time: bool = False,
+        now: datetime | None = None,
+    ) -> list[UserQuotaUsage]:
+        """Return aggregated request counts and GB totals across all users."""
+        window = None if all_time else self._config.quotas.window_days
+        return await self._db.get_all_user_request_counts(window_days=window, now=now)

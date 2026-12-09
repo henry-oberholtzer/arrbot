@@ -22,6 +22,7 @@ from arrbot.db import (
 )
 from arrbot.logger import get_logger, log_api_error, log_media_deletion, log_media_request
 from arrbot.permissions import is_admin
+from arrbot.quotas import QuotaService
 from arrbot.views import ConfirmDeleteView, IncompleteRequestSelectView, MediaSelectView
 
 ApprovalDispatcher = Callable[[PendingApproval], Awaitable[None]]
@@ -90,6 +91,7 @@ class ArrBot(commands.Bot):
         self.config = config
         self.db = db or Database(config.database.path)
         self.arr = arr or ArrService(config)
+        self.quotas = QuotaService(config=config, db=self.db)
         self.approvals = ApprovalWorkflow(
             bot=self, config=config, db=self.db, arr=self.arr
         )
@@ -146,9 +148,40 @@ class ArrBot(commands.Bot):
         async def status_command(interaction: discord.Interaction) -> None:
             await self.handle_status_command(interaction)
 
+        requests_group = app_commands.Group(
+            name="requests",
+            description="Inspect personal request history, quota usage, and user totals",
+        )
+
+        @requests_group.command(
+            name="me", description="View your own requests, statuses, and remaining quota"
+        )
+        @app_commands.describe(status="Optional status filter (e.g. downloading, completed)")
+        async def requests_me(
+            interaction: discord.Interaction, status: str | None = None
+        ) -> None:
+            await self.handle_my_requests_command(interaction, status=status)
+
+        @requests_group.command(
+            name="users", description="Admin: view per-user request counts and GB totals"
+        )
+        @app_commands.describe(
+            user="Optional specific user to inspect",
+            all_time="Include all-time totals instead of only the rolling quota window",
+        )
+        async def requests_users(
+            interaction: discord.Interaction,
+            user: discord.User | None = None,
+            all_time: bool = False,
+        ) -> None:
+            await self.handle_admin_user_requests_command(
+                interaction, target_user=user, all_time=all_time
+            )
+
         self.tree.add_command(request_group)
         self.tree.add_command(delete_group)
         self.tree.add_command(status_command)
+        self.tree.add_command(requests_group)
         self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:
@@ -207,31 +240,8 @@ class ArrBot(commands.Bot):
         self, user: Any, additional_gb: float = 0.0
     ) -> str | None:
         """Return a rejection reason if adding a request would exceed user quotas."""
-        if is_admin(user, self.config):
-            return None
-
-        quotas = self.config.quotas
-        usage = await self.db.get_user_quota_usage(
-            user.id, window_days=quotas.window_days
-        )
-        if (
-            quotas.max_requests_per_window is not None
-            and usage.request_count + 1 > quotas.max_requests_per_window
-        ):
-            return (
-                f"Request limit reached: {usage.request_count}/{quotas.max_requests_per_window} "
-                f"requests in the last {quotas.window_days} days."
-            )
-        if (
-            quotas.max_gb_per_window is not None
-            and usage.total_gb + additional_gb > quotas.max_gb_per_window
-        ):
-            return (
-                f"Storage quota exceeded: {usage.total_gb:.1f} GB used + "
-                f"{additional_gb:.1f} GB > {quotas.max_gb_per_window:.1f} GB limit "
-                f"over {quotas.window_days} days."
-            )
-        return None
+        decision = await self.quotas.evaluate_request(user, additional_gb=additional_gb)
+        return None if decision.allowed else decision.reason
 
     async def handle_request_command(
         self, interaction: discord.Interaction, *, media_type: str, name: str
@@ -559,20 +569,12 @@ class ArrBot(commands.Bot):
                 inline=False,
             )
 
-        max_req = (
-            str(self.config.quotas.max_requests_per_window)
-            if self.config.quotas.max_requests_per_window is not None
-            else "∞"
-        )
-        max_gb = (
-            f"{self.config.quotas.max_gb_per_window:.1f} GB"
-            if self.config.quotas.max_gb_per_window is not None
-            else "∞"
-        )
         embed.set_footer(
-            text=(
-                f"Your {self.config.quotas.window_days}d quota: "
-                f"{usage.request_count}/{max_req} requests • {usage.total_gb:.1f}/{max_gb}"
+            text="Your "
+            + self._format_quota_footer(
+                request_count=usage.request_count,
+                total_gb=usage.total_gb,
+                window_days=self.config.quotas.window_days,
             )
         )
 
@@ -656,3 +658,141 @@ class ArrBot(commands.Bot):
             f"Removed incomplete request **#{request.id} ({request.title})**.",
             view=None,
         )
+
+    def _format_quota_footer(
+        self,
+        *,
+        request_count: int,
+        total_gb: float,
+        window_days: int,
+    ) -> str:
+        max_req = (
+            str(self.config.quotas.max_requests_per_window)
+            if self.config.quotas.max_requests_per_window is not None
+            else "∞"
+        )
+        max_gb = (
+            f"{self.config.quotas.max_gb_per_window:.1f} GB"
+            if self.config.quotas.max_gb_per_window is not None
+            else "∞"
+        )
+        return (
+            f"{window_days}d quota: {request_count}/{max_req} requests • "
+            f"{total_gb:.1f}/{max_gb}"
+        )
+
+    async def handle_my_requests_command(
+        self, interaction: discord.Interaction, *, status: str | None = None
+    ) -> None:
+        """Show the calling user's requests, statuses, and rolling-window quota."""
+        normalized_status: str | None = None
+        if status is not None:
+            try:
+                normalized_status = RequestStatus(status.strip().lower()).value
+            except ValueError:
+                valid = ", ".join(s.value for s in RequestStatus)
+                await _send_interaction_message(
+                    interaction,
+                    f"Unknown status `{status}`. Valid statuses: {valid}.",
+                    ephemeral=True,
+                )
+                return
+
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+
+        summary = await self.quotas.get_user_summary(
+            interaction.user.id, status=normalized_status, limit=15
+        )
+        embed = discord.Embed(
+            title=f"Your Requests ({interaction.user})",
+            color=discord.Color.blue(),
+        )
+        if summary.requests:
+            lines = [
+                f"• #{r.id} [{r.media_type.upper()}] **{r.title}** — `{r.status.value}` ({r.size_gb:.1f} GB)"
+                for r in summary.requests
+            ]
+            embed.add_field(
+                name=f"Tracked Requests ({len(summary.requests)})",
+                value="\n".join(lines),
+                inline=False,
+            )
+        else:
+            embed.add_field(
+                name="Tracked Requests (0)",
+                value="No matching requests found.",
+                inline=False,
+            )
+
+        embed.set_footer(
+            text=self._format_quota_footer(
+                request_count=summary.usage.request_count,
+                total_gb=summary.usage.total_gb,
+                window_days=self.config.quotas.window_days,
+            )
+        )
+        await _send_interaction_message(interaction, embed=embed, ephemeral=True)
+
+    async def handle_admin_user_requests_command(
+        self,
+        interaction: discord.Interaction,
+        *,
+        target_user: Any | None = None,
+        all_time: bool = False,
+    ) -> None:
+        """Admin-only view of per-user request counts and cumulative GB totals."""
+        if not is_admin(interaction.user, self.config):
+            await _send_interaction_message(
+                interaction,
+                "Only designated admins can inspect per-user request totals.",
+                ephemeral=True,
+            )
+            return
+
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+
+        if target_user is not None:
+            summary = await self.quotas.get_user_summary(target_user.id, limit=15)
+            embed = discord.Embed(
+                title=f"Request Summary for {target_user}",
+                color=discord.Color.teal(),
+            )
+            embed.add_field(
+                name="Rolling Window Usage",
+                value=(
+                    f"{summary.usage.request_count} request(s), "
+                    f"{summary.usage.total_gb:.1f} GB over {self.config.quotas.window_days}d"
+                ),
+                inline=False,
+            )
+            if summary.requests:
+                lines = [
+                    f"• #{r.id} [{r.media_type.upper()}] **{r.title}** — `{r.status.value}` ({r.size_gb:.1f} GB)"
+                    for r in summary.requests
+                ]
+                embed.add_field(
+                    name=f"Recent Requests ({len(summary.requests)})",
+                    value="\n".join(lines),
+                    inline=False,
+                )
+            await _send_interaction_message(interaction, embed=embed, ephemeral=True)
+            return
+
+        totals = await self.quotas.get_all_users_summary(all_time=all_time)
+        scope = "All Time" if all_time else f"Last {self.config.quotas.window_days} Days"
+        embed = discord.Embed(
+            title=f"User Request Totals ({scope})",
+            color=discord.Color.teal(),
+        )
+        if totals:
+            lines = [
+                f"• <@{u.user_id}> (`{u.user_id}`): **{u.request_count}** request(s), **{u.total_gb:.1f} GB**"
+                for u in totals[:25]
+            ]
+            embed.description = "\n".join(lines)
+        else:
+            embed.description = "No counted user requests in this window."
+
+        await _send_interaction_message(interaction, embed=embed, ephemeral=True)
