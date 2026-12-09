@@ -1,0 +1,45 @@
+# Example configuration for arrbot.
+# Copy this file to config.toml and fill in your credentials and preferences.
+
+[discord]
+token = "YOUR_DISCORD_BOT_TOKEN"
+# Optional: restrict slash command sync to a single guild for instant updates
+guild_id = 123456789012345678
+# Optional: channel for download completion notifications and approval prompts
+notification_channel_id = 123456789012345678
+admin_user_ids = [111111111111111111]
+admin_role_ids = []
+
+[radarr]
+url = "http://localhost:7878"
+api_key = "YOUR_RADARR_API_KEY"
+root_folder = "/movies"
+quality_profile_id = 1
+timeout_seconds = 15.0
+
+[sonarr]
+url = "http://localhost:8989"
+api_key = "YOUR_SONARR_API_KEY"
+root_folder = "/tv"
+quality_profile_id = 1
+timeout_seconds = 15.0
+
+[approvals]
+require_for_requests = false
+require_for_deletions = true
+
+[quotas]
+window_days = 7
+max_gb_per_window = 100.0
+max_requests_per_window = 10
+
+[database]
+path = "arrbot.db"
+
+[logging]
+level = "INFO"
+# Optional: write logs to a file in addition to stderr
+# file = "arrbot.log"
+
+[polling]
+interval_seconds = 60
