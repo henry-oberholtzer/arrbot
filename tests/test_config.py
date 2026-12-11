@@ -472,3 +472,48 @@ root_folder = "/tv"
     assert exit_code == 1
     captured = capsys.readouterr()
     assert "discord connection error" in captured.out.lower()
+
+
+def test_arrbot_config_dir_and_example_override_and_relative_log_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ARRBOT_CONFIG_DIR, ARRBOT_EXAMPLE_CONFIG, and relative logging.file resolve cleanly."""
+    config_dir = tmp_path / "docker_config"
+    custom_example = tmp_path / "custom.example.toml"
+    custom_example.write_text("# custom template\n", encoding="utf-8")
+
+    monkeypatch.setenv("ARRBOT_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("ARRBOT_EXAMPLE_CONFIG", str(custom_example))
+
+    assert default_config_dir() == config_dir
+    assert default_config_path() == config_dir / "config.toml"
+    assert example_config_path() == custom_example
+
+    assert main([]) == 0
+    created_cfg = config_dir / "config.toml"
+    assert created_cfg.is_file()
+    assert created_cfg.read_text(encoding="utf-8") == "# custom template\n"
+
+    # Relative logging.file resolves against config_dir, absolute path stays intact
+    cfg = parse_config(
+        {
+            "discord": {"token": "t", "application_id": 123},
+            "radarr": {"url": "http://radarr:7878", "api_key": "rk", "root_folder": "/movies"},
+            "sonarr": {"url": "http://sonarr:8989", "api_key": "sk", "root_folder": "/tv"},
+            "logging": {"file": "logs/arrbot.log"},
+        },
+        config_dir=config_dir,
+    )
+    assert cfg.logging.file == str(config_dir / "logs" / "arrbot.log")
+
+    abs_log = str(tmp_path / "abs.log")
+    cfg_abs = parse_config(
+        {
+            "discord": {"token": "t", "application_id": 123},
+            "radarr": {"url": "http://radarr:7878", "api_key": "rk", "root_folder": "/movies"},
+            "sonarr": {"url": "http://sonarr:8989", "api_key": "sk", "root_folder": "/tv"},
+            "logging": {"file": abs_log},
+        },
+        config_dir=config_dir,
+    )
+    assert cfg_abs.logging.file == abs_log

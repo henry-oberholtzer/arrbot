@@ -21,6 +21,9 @@ VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 def default_config_dir() -> Path:
     """Return the platform-appropriate configuration directory for arrbot."""
+    override_dir = os.environ.get("ARRBOT_CONFIG_DIR")
+    if override_dir and override_dir.strip():
+        return Path(override_dir.strip()).expanduser()
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
         base = (
@@ -46,7 +49,10 @@ def default_config_path() -> Path:
 
 
 def example_config_path() -> Path:
-    """Return the path to the repository's example TOML configuration file."""
+    """Return the path to the example TOML configuration file."""
+    override_path = os.environ.get("ARRBOT_EXAMPLE_CONFIG")
+    if override_path and override_path.strip():
+        return Path(override_path.strip()).expanduser()
     return Path(__file__).resolve().parents[2] / "config.example.toml"
 
 
@@ -351,6 +357,13 @@ def _parse_quotas(table: dict[str, Any]) -> QuotasConfig:
     )
 
 
+def _resolve_relative_path(raw_path: str, *, config_dir: Path | None) -> str:
+    expanded = Path(raw_path).expanduser()
+    if expanded.is_absolute() or config_dir is None:
+        return str(expanded)
+    return str(config_dir / expanded)
+
+
 def _parse_database(
     table: dict[str, Any], *, config_dir: Path | None = None
 ) -> DatabaseConfig:
@@ -361,14 +374,12 @@ def _parse_database(
     raw_path = _validate_non_empty_str(table["path"], "database.path")
     if raw_path == ":memory:":
         return DatabaseConfig(path=":memory:")
-
-    expanded = Path(raw_path).expanduser()
-    if expanded.is_absolute() or config_dir is None:
-        return DatabaseConfig(path=str(expanded))
-    return DatabaseConfig(path=str(config_dir / expanded))
+    return DatabaseConfig(path=_resolve_relative_path(raw_path, config_dir=config_dir))
 
 
-def _parse_logging(table: dict[str, Any]) -> LoggingConfig:
+def _parse_logging(
+    table: dict[str, Any], *, config_dir: Path | None = None
+) -> LoggingConfig:
     level = _optional_non_empty_str(table, "logging", "level", default="INFO")
     assert level is not None
     normalized_level = level.upper()
@@ -376,7 +387,12 @@ def _parse_logging(table: dict[str, Any]) -> LoggingConfig:
         raise ConfigError(
             f"logging.level must be one of {sorted(VALID_LOG_LEVELS)}, got {level!r}."
         )
-    log_file = _optional_non_empty_str(table, "logging", "file", default=None)
+    raw_file = _optional_non_empty_str(table, "logging", "file", default=None)
+    log_file = (
+        _resolve_relative_path(raw_file, config_dir=config_dir)
+        if raw_file is not None
+        else None
+    )
     return LoggingConfig(level=normalized_level, file=log_file)
 
 
@@ -403,7 +419,9 @@ def parse_config(
     database = _parse_database(
         _require_table(data, "database", required=False), config_dir=config_dir
     )
-    logging = _parse_logging(_require_table(data, "logging", required=False))
+    logging = _parse_logging(
+        _require_table(data, "logging", required=False), config_dir=config_dir
+    )
     polling = _parse_polling(_require_table(data, "polling", required=False))
 
     return AppConfig(
