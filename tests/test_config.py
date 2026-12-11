@@ -3,7 +3,16 @@
 from pathlib import Path
 import pytest
 
-from arrbot.config import AppConfig, ConfigError, load_config, parse_config
+from arrbot import main
+from arrbot.config import (
+    AppConfig,
+    ConfigError,
+    default_config_dir,
+    default_config_path,
+    example_config_path,
+    load_config,
+    parse_config,
+)
 
 
 def _minimal_valid_data() -> dict:
@@ -45,7 +54,7 @@ def test_load_example_config_succeeds() -> None:
     assert cfg.quotas.window_days == 7
     assert cfg.quotas.max_gb_per_window == 100.0
     assert cfg.quotas.max_requests_per_window == 10
-    assert cfg.database.path == "arrbot.db"
+    assert cfg.database.path == str(example_path.parent / "arrbot.db")
     assert cfg.logging.level == "INFO"
     assert cfg.logging.file is None
     assert cfg.polling.interval_seconds == 60
@@ -91,7 +100,7 @@ level = "debug"
     assert cfg.quotas.window_days == 7
     assert cfg.quotas.max_gb_per_window is None
     assert cfg.quotas.max_requests_per_window is None
-    assert cfg.database.path == "arrbot.db"
+    assert cfg.database.path == str(tmp_path / "arrbot.db")
     assert cfg.logging.level == "DEBUG"
     assert cfg.logging.file is None
     assert cfg.polling.interval_seconds == 60
@@ -187,3 +196,177 @@ def test_approvals_succeed_with_admin_role_only() -> None:
     assert cfg.approvals.require_for_requests is True
     assert cfg.approvals.require_for_deletions is True
     assert cfg.discord.admin_role_ids == (987654321,)
+
+
+def test_database_path_relative_absolute_and_memory(tmp_path: Path) -> None:
+    """Relative database.path resolves beside config; absolute and :memory: stay verbatim."""
+    cfg_dir = tmp_path / "nested"
+    cfg_dir.mkdir()
+    config_file = cfg_dir / "config.toml"
+
+    base_toml = """
+[discord]
+token = "tok"
+
+[radarr]
+url = "http://localhost:7878"
+api_key = "rkey"
+root_folder = "/movies"
+
+[sonarr]
+url = "http://localhost:8989"
+api_key = "skey"
+root_folder = "/tv"
+"""
+
+    config_file.write_text(base_toml + '\n[database]\npath = "state/custom.db"\n', encoding="utf-8")
+    assert load_config(config_file).database.path == str(cfg_dir / "state" / "custom.db")
+
+    abs_db = tmp_path / "absolute.db"
+    config_file.write_text(base_toml + f'\n[database]\npath = "{abs_db}"\n', encoding="utf-8")
+    assert load_config(config_file).database.path == str(abs_db)
+
+    config_file.write_text(base_toml + '\n[database]\npath = ":memory:"\n', encoding="utf-8")
+    assert load_config(config_file).database.path == ":memory:"
+
+
+def test_default_config_and_db_paths_linux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default config lives in ~/.config/arrbot/config.toml (or XDG_CONFIG_HOME) with arrbot.db beside it."""
+    monkeypatch.setattr("arrbot.config.sys.platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    assert default_config_dir() == tmp_path / ".config" / "arrbot"
+    assert default_config_path() == tmp_path / ".config" / "arrbot" / "config.toml"
+
+    xdg_dir = tmp_path / "custom_xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
+    assert default_config_dir() == xdg_dir / "arrbot"
+    config_file = default_config_path()
+    assert config_file == xdg_dir / "arrbot" / "config.toml"
+
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(
+        """
+[discord]
+token = "tok"
+
+[radarr]
+url = "http://localhost:7878"
+api_key = "rkey"
+root_folder = "/movies"
+
+[sonarr]
+url = "http://localhost:8989"
+api_key = "skey"
+root_folder = "/tv"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    cfg = load_config()
+    assert cfg.database.path == str(xdg_dir / "arrbot" / "arrbot.db")
+
+
+def test_cli_main_uses_default_config_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Running main() without --config creates default config from example when missing."""
+    monkeypatch.setattr("arrbot.config.sys.platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    exit_code = main([])
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    expected = tmp_path / ".config" / "arrbot" / "config.toml"
+    assert expected.is_file()
+    assert expected.read_text(encoding="utf-8") == example_config_path().read_text(
+        encoding="utf-8"
+    )
+    assert "created" in captured.out.lower()
+    assert str(expected) in captured.out
+
+
+def test_cli_main_missing_alternate_config_prints_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Running main() with a missing --config path prints an error without creating it."""
+    monkeypatch.setattr("arrbot.config.sys.platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    missing_config = tmp_path / "custom_dir" / "config.toml"
+    exit_code = main(["--config", str(missing_config)])
+
+    assert exit_code == 1
+    assert not missing_config.exists()
+    assert not default_config_path().exists()
+    captured = capsys.readouterr()
+    assert "not found" in captured.out.lower()
+    assert str(missing_config) in captured.out
+
+
+def test_cli_main_loads_existing_default_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running main() without --config loads an existing default config without overwriting it."""
+    monkeypatch.setattr("arrbot.config.sys.platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    cfg_path = default_config_path()
+    cfg_path.parent.mkdir(parents=True)
+    cfg_text = """
+[discord]
+token = "real-token"
+
+[radarr]
+url = "http://localhost:7878"
+api_key = "rkey"
+root_folder = "/movies"
+
+[sonarr]
+url = "http://localhost:8989"
+api_key = "skey"
+root_folder = "/tv"
+""".strip()
+    cfg_path.write_text(cfg_text, encoding="utf-8")
+
+    ran_with: list[tuple[AppConfig, str]] = []
+
+    class _FakeBot:
+        def __init__(self, config: AppConfig) -> None:
+            self._config = config
+
+        def run(self, token: str, *, log_handler=None) -> None:
+            ran_with.append((self._config, token))
+
+    monkeypatch.setattr("arrbot.ArrBot", _FakeBot)
+
+    exit_code = main([])
+
+    assert exit_code == 0
+    assert cfg_path.read_text(encoding="utf-8") == cfg_text
+    assert len(ran_with) == 1
+    assert ran_with[0][1] == "real-token"
+
+
+def test_cli_main_missing_example_config_returns_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """If the example config template itself is missing, main() reports an error and exits 1."""
+    monkeypatch.setattr("arrbot.config.sys.platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(
+        "arrbot.config.example_config_path",
+        lambda: tmp_path / "missing.example.toml",
+    )
+
+    exit_code = main([])
+
+    assert exit_code == 1

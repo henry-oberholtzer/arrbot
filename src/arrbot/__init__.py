@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Sequence
 
 from arrbot.bot import ArrBot
-from arrbot.config import ConfigError, load_config
+from arrbot.config import (
+    ConfigError,
+    create_default_config,
+    default_config_path,
+    load_config,
+)
 from arrbot.logger import get_logger, setup_logging
 
 __version__ = "0.1.0"
@@ -15,23 +20,34 @@ __version__ = "0.1.0"
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point loading configuration, logging, and starting the Discord bot."""
+    config_default = default_config_path()
     parser = argparse.ArgumentParser(description="Run the arrbot Discord bot.")
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path("config.toml"),
-        help="Path to the TOML configuration file (default: config.toml).",
+        default=None,
+        help=f"Path to the TOML configuration file (default: {config_default}).",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    is_default_config = args.config is None
+    config_path = config_default if is_default_config else args.config.expanduser()
+
     try:
-        config = load_config(args.config)
+        if is_default_config and not config_path.exists() and not config_path.is_symlink():
+            created_path = create_default_config(config_path)
+            print(
+                f"Configuration file created at {created_path}. "
+                "Please edit it with your settings and restart arrbot."
+            )
+            return 0
+        config = load_config(config_path)
     except ConfigError as exc:
         print(f"Configuration error: {exc}")
         return 1
 
     setup_logging(config.logging)
-    get_logger("cli").info("Starting arrbot using config=%s", args.config)
+    get_logger("cli").info("Starting arrbot using config=%s", config_path)
 
     bot = ArrBot(config)
     bot.run(config.discord.token, log_handler=None)

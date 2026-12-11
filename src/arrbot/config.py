@@ -2,14 +2,65 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import os
 from pathlib import Path
+import shutil
+import sys
 import tomllib
 from typing import Any
 from urllib.parse import urlparse
 
 
+APP_NAME = "arrbot"
+DEFAULT_CONFIG_FILENAME = "config.toml"
+DEFAULT_DB_FILENAME = "arrbot.db"
 VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+
+
+def default_config_dir() -> Path:
+    """Return the platform-appropriate configuration directory for arrbot."""
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = (
+            Path(appdata).expanduser()
+            if appdata and appdata.strip()
+            else Path.home() / "AppData" / "Roaming"
+        )
+        return base / APP_NAME
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / APP_NAME
+    xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
+    base = (
+        Path(xdg_config_home).expanduser()
+        if xdg_config_home and xdg_config_home.strip()
+        else Path.home() / ".config"
+    )
+    return base / APP_NAME
+
+
+def default_config_path() -> Path:
+    """Return the default path to the arrbot TOML configuration file."""
+    return default_config_dir() / DEFAULT_CONFIG_FILENAME
+
+
+def example_config_path() -> Path:
+    """Return the path to the repository's example TOML configuration file."""
+    return Path(__file__).resolve().parents[2] / "config.example.toml"
+
+
+def create_default_config(target_path: Path | None = None) -> Path:
+    """Copy the example configuration file to the default config path."""
+    dest = default_config_path() if target_path is None else target_path
+    src = example_config_path()
+    if not src.is_file():
+        raise ConfigError(f"Example configuration file not found: {src}")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+    except OSError as exc:
+        raise ConfigError(f"Failed to create config file at {dest}: {exc}") from exc
+    return dest
 
 
 class ConfigError(ValueError):
@@ -59,7 +110,9 @@ class QuotasConfig:
 class DatabaseConfig:
     """Local SQLite persistence settings."""
 
-    path: str = "arrbot.db"
+    path: str = field(
+        default_factory=lambda: str(default_config_dir() / DEFAULT_DB_FILENAME)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,10 +300,21 @@ def _parse_quotas(table: dict[str, Any]) -> QuotasConfig:
     )
 
 
-def _parse_database(table: dict[str, Any]) -> DatabaseConfig:
-    path = _optional_non_empty_str(table, "database", "path", default="arrbot.db")
-    assert path is not None
-    return DatabaseConfig(path=path)
+def _parse_database(
+    table: dict[str, Any], *, config_dir: Path | None = None
+) -> DatabaseConfig:
+    base_dir = config_dir if config_dir is not None else default_config_dir()
+    if "path" not in table:
+        return DatabaseConfig(path=str(base_dir / DEFAULT_DB_FILENAME))
+
+    raw_path = _validate_non_empty_str(table["path"], "database.path")
+    if raw_path == ":memory:":
+        return DatabaseConfig(path=":memory:")
+
+    expanded = Path(raw_path).expanduser()
+    if expanded.is_absolute() or config_dir is None:
+        return DatabaseConfig(path=str(expanded))
+    return DatabaseConfig(path=str(config_dir / expanded))
 
 
 def _parse_logging(table: dict[str, Any]) -> LoggingConfig:
@@ -273,7 +337,9 @@ def _parse_polling(table: dict[str, Any]) -> PollingConfig:
     return PollingConfig(interval_seconds=interval_seconds)
 
 
-def parse_config(data: dict[str, Any]) -> AppConfig:
+def parse_config(
+    data: dict[str, Any], *, config_dir: Path | None = None
+) -> AppConfig:
     """Validate a parsed TOML mapping and return an AppConfig instance."""
     if not isinstance(data, dict):
         raise ConfigError("Root config must be a TOML table.")
@@ -283,7 +349,9 @@ def parse_config(data: dict[str, Any]) -> AppConfig:
     sonarr = _parse_arr_service(_require_table(data, "sonarr"), "sonarr")
     approvals = _parse_approvals(_require_table(data, "approvals", required=False), discord)
     quotas = _parse_quotas(_require_table(data, "quotas", required=False))
-    database = _parse_database(_require_table(data, "database", required=False))
+    database = _parse_database(
+        _require_table(data, "database", required=False), config_dir=config_dir
+    )
     logging = _parse_logging(_require_table(data, "logging", required=False))
     polling = _parse_polling(_require_table(data, "polling", required=False))
 
@@ -299,9 +367,9 @@ def parse_config(data: dict[str, Any]) -> AppConfig:
     )
 
 
-def load_config(path: str | Path = "config.toml") -> AppConfig:
+def load_config(path: str | Path | None = None) -> AppConfig:
     """Load and validate application configuration from a TOML file."""
-    config_path = Path(path)
+    config_path = default_config_path() if path is None else Path(path).expanduser()
     if not config_path.is_file():
         raise ConfigError(f"Config file not found: {config_path}")
 
@@ -311,4 +379,4 @@ def load_config(path: str | Path = "config.toml") -> AppConfig:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Failed to read TOML config from {config_path}: {exc}") from exc
 
-    return parse_config(data)
+    return parse_config(data, config_dir=config_path.parent)

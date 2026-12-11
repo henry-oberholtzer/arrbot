@@ -231,8 +231,14 @@ def _row_to_approval(row: aiosqlite.Row) -> PendingApproval:
 class Database:
     """Async SQLite repository managing requests, approvals, and user quotas."""
 
-    def __init__(self, path: str | Path = "arrbot.db") -> None:
-        self._path = str(path)
+    def __init__(self, path: str | Path | None = None) -> None:
+        if path is None:
+            from arrbot.config import DEFAULT_DB_FILENAME, default_config_dir
+
+            resolved = default_config_dir() / DEFAULT_DB_FILENAME
+        else:
+            resolved = path
+        self._path = str(resolved)
         self._conn: aiosqlite.Connection | None = None
 
     async def __aenter__(self) -> Database:

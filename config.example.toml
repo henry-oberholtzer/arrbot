@@ -1,5 +1,6 @@
 # Example configuration for arrbot.
-# Copy this file to config.toml and fill in your credentials and preferences.
+# Copy this file to your configuration directory (e.g. ~/.config/arrbot/config.toml on Linux)
+# and fill in your credentials and preferences.
 
 [discord]
 token = "YOUR_DISCORD_BOT_TOKEN"
@@ -34,7 +35,8 @@ max_gb_per_window = 100.0
 max_requests_per_window = 10
 
 [database]
-path = "arrbot.db"
+# Optional: defaults to arrbot.db alongside the configuration file
+# path = "arrbot.db"
 
 [logging]
 level = "INFO"
