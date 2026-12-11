@@ -564,7 +564,9 @@ async def test_season_scoped_requests_approvals_and_milestones(db: Database) -> 
         status=RequestStatus.PENDING,
         season_mode="season",
         season_number=2,
+        first_episode_notified=True,
     )
+    assert s2.first_episode_notified is True
     fut = await db.create_request(
         user_id=20,
         username="bob",

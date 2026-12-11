@@ -364,6 +364,7 @@ class Database:
         season_number: int | None = None,
         season_mode: str | None = None,
         baseline_season_number: int | None = None,
+        first_episode_notified: bool = False,
     ) -> MediaRequest:
         """Insert and return a new media request record."""
         if size_gb < 0:
@@ -384,7 +385,7 @@ class Database:
                 season_number, season_mode, first_episode_notified,
                 baseline_season_number, tracked_season_number
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
             """,
             (
                 user_id,
@@ -400,6 +401,7 @@ class Database:
                 poster_url,
                 resolved_season,
                 resolved_mode,
+                1 if first_episode_notified else 0,
                 baseline_season_number,
             ),
         )
