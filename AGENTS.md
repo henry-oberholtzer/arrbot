@@ -88,6 +88,7 @@ Notes:
 
 ### *arr Integration (`src/arrbot/arr_service.py`)
 - `media_type` is strictly `"movie"` (Radarr, external ID is `tmdbId`) or `"tv"` (Sonarr, external ID is `tvdbId`). Normalize/validate via `_validate_media_type()`.
+- **Radarr / Sonarr Feature Parity**: Maintain feature parity between Radarr and Sonarr to the extent reasonable (e.g., requester Discord ID tagging, multi-user request merging, duplicate checks, status reporting, and approval/deletion workflows). Shared behavior belongs in unified methods parameterized by `media_type` rather than Radarr-only or Sonarr-only implementations.
 - `ArrService` wraps `AsyncRadarr` and `AsyncSonarr` (injectable via `radarr_client` and `sonarr_client` kwargs for testing) and translates raw API dicts into frozen DTOs: `MediaSearchResult`, `LibraryItem`, `QueueItem`, `HistoryItem`, `DuplicateCheckResult`, `StatusOverview`.
 - External API errors (`PyarrError`, `httpx.HTTPError`, `ValueError`, `TypeError`, `KeyError`) are caught in `_call()`, logged via `log_api_error()`, and raised as `ArrServiceError` (or `DuplicateMediaError` for duplicates).
 
