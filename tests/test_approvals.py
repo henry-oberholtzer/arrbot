@@ -642,3 +642,58 @@ async def test_approve_second_user_request_for_existing_item_searches_without_er
         assert updated.arr_id == 77
     finally:
         await db.close()
+
+
+async def test_approve_delete_marks_all_user_requests_deleted(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    db = Database(cfg.database.path)
+    await db.initialize()
+    try:
+        arr = _make_mock_arr()
+        requester = _make_user(201, "alice")
+        bot = SimpleNamespace(
+            add_view=MagicMock(),
+            get_user=MagicMock(return_value=requester),
+            fetch_user=AsyncMock(return_value=requester),
+            get_channel=MagicMock(return_value=None),
+        )
+        workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        req1 = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            arr_id=77,
+            status=RequestStatus.PENDING_DELETION,
+        )
+        req2 = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            arr_id=77,
+            status=RequestStatus.COMPLETED,
+        )
+        approval = await db.create_approval(
+            action_type=ApprovalActionType.DELETE,
+            requester_id=201,
+            requester_name="alice",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            arr_id=77,
+            request_id=req1.id,
+        )
+        view = ApprovalView(approval_id=approval.id, workflow=workflow)
+
+        admin_inter = _make_interaction(_make_user(100, "admin"))
+        await view.approve_button.callback(admin_inter)
+
+        arr.delete_media.assert_awaited_once_with("movie", 77, delete_files=True)
+        assert (await db.get_request(req1.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+        assert (await db.get_request(req2.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+    finally:
+        await db.close()

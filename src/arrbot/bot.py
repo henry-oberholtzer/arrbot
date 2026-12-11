@@ -541,21 +541,15 @@ class ArrBot(commands.Bot):
                 delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
-        if dup.queue_item is not None:
-            await _edit_or_send(
-                interaction,
-                f"**{result.title}** is already downloading in the queue.",
-                embed=None,
-                view=None,
-                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-            )
-            return
 
-        if in_progress_reqs:
-            active_req = in_progress_reqs[-1]
+        user_req = next(
+            (r for r in in_progress_reqs if r.user_id == interaction.user.id),
+            None,
+        )
+        if user_req is not None:
             await _edit_or_send(
                 interaction,
-                f"**{result.title}** already has an active request (status: `{active_req.status.value}`).",
+                f"You already have an active request for **{result.title}** (status: `{user_req.status.value}`).",
                 embed=None,
                 view=None,
                 delete_after=REQUEST_DISMISS_AFTER_SECONDS,
@@ -667,7 +661,15 @@ class ArrBot(commands.Bot):
         if dup.library_item is not None:
             arr_id = dup.library_item.arr_id
             resolved_title = dup.library_item.title
-            await self.arr.search_existing(media_type, arr_id)
+            if dup.queue_item is None:
+                await self.arr.search_existing(media_type, arr_id)
+                req_status = RequestStatus.PENDING
+                log_status = "searched_existing"
+                reply = f"Triggered search for **{resolved_title}**!"
+            else:
+                req_status = RequestStatus.DOWNLOADING
+                log_status = "joined_downloading"
+                reply = f"Added you to the active download for **{resolved_title}**!"
             await self.db.create_request(
                 user_id=interaction.user.id,
                 username=str(interaction.user),
@@ -676,7 +678,7 @@ class ArrBot(commands.Bot):
                 external_id=result.external_id,
                 arr_id=arr_id,
                 size_gb=result.estimated_size_gb,
-                status=RequestStatus.PENDING,
+                status=req_status,
                 poster_url=result.poster_url,
             )
             log_media_request(
@@ -685,9 +687,31 @@ class ArrBot(commands.Bot):
                 media_type=media_type,
                 title=resolved_title,
                 external_id=result.external_id,
-                status="searched_existing",
+                status=log_status,
             )
-            return f"Triggered search for **{resolved_title}**!"
+            return reply
+
+        if dup.queue_item is not None:
+            await self.db.create_request(
+                user_id=interaction.user.id,
+                username=str(interaction.user),
+                media_type=media_type,
+                title=result.title,
+                external_id=result.external_id,
+                arr_id=dup.queue_item.arr_id,
+                size_gb=result.estimated_size_gb,
+                status=RequestStatus.DOWNLOADING,
+                poster_url=result.poster_url,
+            )
+            log_media_request(
+                user_id=interaction.user.id,
+                username=str(interaction.user),
+                media_type=media_type,
+                title=result.title,
+                external_id=result.external_id,
+                status="joined_downloading",
+            )
+            return f"Added you to the active download for **{result.title}**!"
 
         added = await self.arr.add_media(media_type, result, skip_duplicate_check=True)
         await self.db.create_request(
@@ -762,6 +786,20 @@ class ArrBot(commands.Bot):
             await self.approval_dispatcher(approval)
         return approval
 
+    async def _has_other_arr_requests(self, request: MediaRequest) -> bool:
+        """Return True if another active Radarr/Sonarr-backed request exists for this item."""
+        others = await self.db.find_active_requests(
+            media_type=request.media_type,
+            external_id=request.external_id,
+            statuses=(
+                RequestStatus.APPROVED,
+                RequestStatus.PENDING,
+                RequestStatus.DOWNLOADING,
+                RequestStatus.COMPLETED,
+            ),
+        )
+        return any(other.id != request.id for other in others)
+
     async def _remove_oldest_request(
         self, interaction: discord.Interaction, request: MediaRequest
     ) -> str:
@@ -781,15 +819,31 @@ class ArrBot(commands.Bot):
             )
             return f"Cancelled your oldest pending request **{request.title}**."
 
-        queue_item = await self.arr.find_in_queue(
-            request.media_type,
-            arr_id=request.arr_id,
-            external_id=request.external_id,
-        )
-        if queue_item is not None:
-            await self.arr.remove_from_queue(
-                request.media_type, queue_item.queue_id, remove_from_client=True
+        if await self._has_other_arr_requests(request):
+            await self.db.update_request_status(request.id, RequestStatus.RETAINED)
+            log_media_request(
+                user_id=interaction.user.id,
+                username=str(interaction.user),
+                media_type=request.media_type,
+                title=request.title,
+                external_id=request.external_id,
+                status="retained",
             )
+            return (
+                f"Released your oldest request **{request.title}** "
+                f"(kept for other requester(s))."
+            )
+
+        if not await self._has_other_arr_requests(request):
+            queue_item = await self.arr.find_in_queue(
+                request.media_type,
+                arr_id=request.arr_id,
+                external_id=request.external_id,
+            )
+            if queue_item is not None:
+                await self.arr.remove_from_queue(
+                    request.media_type, queue_item.queue_id, remove_from_client=True
+                )
 
         arr_id = request.arr_id
         if arr_id is None:
@@ -951,8 +1005,12 @@ class ArrBot(commands.Bot):
             self.config.approvals.require_for_deletions
             and not is_admin(interaction.user, self.config)
         )
-        active_req = await self.db.find_active_request(
+        active_reqs = await self.db.find_active_requests(
             media_type=item.media_type, external_id=item.external_id
+        )
+        caller_req = next(
+            (r for r in active_reqs if r.user_id == interaction.user.id),
+            None,
         )
 
         if needs_approval:
@@ -963,7 +1021,7 @@ class ArrBot(commands.Bot):
                 external_id=item.external_id,
                 arr_id=item.arr_id,
                 size_gb=item.size_on_disk_gb,
-                active_req=active_req,
+                active_req=caller_req,
             )
             await _edit_or_send(
                 interaction,
@@ -973,8 +1031,18 @@ class ArrBot(commands.Bot):
             return
 
         await self.arr.delete_media(item.media_type, item.arr_id, delete_files=True)
-        if active_req is not None:
-            await self.db.update_request_status(active_req.id, RequestStatus.DELETED)
+        await self.db.update_active_requests_status(
+            media_type=item.media_type,
+            external_id=item.external_id,
+            status=RequestStatus.DELETED,
+            from_statuses=(
+                RequestStatus.APPROVED,
+                RequestStatus.PENDING,
+                RequestStatus.DOWNLOADING,
+                RequestStatus.COMPLETED,
+                RequestStatus.PENDING_DELETION,
+            ),
+        )
         log_media_deletion(
             user_id=interaction.user.id,
             username=str(interaction.user),
@@ -1115,15 +1183,16 @@ class ArrBot(commands.Bot):
             )
             return
 
-        queue_item = await self.arr.find_in_queue(
-            request.media_type,
-            arr_id=request.arr_id,
-            external_id=request.external_id,
-        )
-        if queue_item is not None:
-            await self.arr.remove_from_queue(
-                request.media_type, queue_item.queue_id, remove_from_client=True
+        if not await self._has_other_arr_requests(request):
+            queue_item = await self.arr.find_in_queue(
+                request.media_type,
+                arr_id=request.arr_id,
+                external_id=request.external_id,
             )
+            if queue_item is not None:
+                await self.arr.remove_from_queue(
+                    request.media_type, queue_item.queue_id, remove_from_client=True
+                )
 
         await self.db.update_request_status(request.id, RequestStatus.CANCELLED)
 

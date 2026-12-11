@@ -17,7 +17,7 @@ from arrbot.arr_service import (
 )
 from arrbot.config import AppConfig
 from arrbot.db import Database, MediaRequest, RequestStatus
-from arrbot.discord_notify import notify_user
+from arrbot.discord_notify import notify_users
 from arrbot.logger import get_logger, log_api_error
 from arrbot.views import build_completion_embed
 
@@ -172,6 +172,11 @@ class DownloadPoller:
                 continue
             queue_items, by_arr_id, by_ext_id, imported_arr_ids = snapshot
 
+            completed_groups: dict[
+                tuple[str, int | str],
+                list[tuple[MediaRequest, LibraryItem | None, float | None]],
+            ] = {}
+
             for req in requests:
                 if req.id in self._notified_request_ids:
                     continue
@@ -213,34 +218,76 @@ class DownloadPoller:
                 self._notified_request_ids.add(req.id)
                 completed_count += 1
 
-                media_label = "movie" if req.media_type == "movie" else "TV series"
+                group_key: tuple[str, int | str] = (
+                    (media_type, req.external_id)
+                    if req.external_id > 0
+                    else (media_type, f"arr:{resolved_arr_id or req.id}")
+                )
+                completed_groups.setdefault(group_key, []).append(
+                    (req, lib_item, updated_size)
+                )
+
+            for group in completed_groups.values():
+                group.sort(key=lambda entry: (entry[0].created_at, entry[0].id))
+                primary_req, primary_lib, primary_updated_size = group[0]
+                resolved_lib = next(
+                    (lib for _, lib, _ in group if lib is not None),
+                    primary_lib,
+                )
+                resolved_size = next(
+                    (
+                        size
+                        for _, _, size in group
+                        if size is not None and size > 0
+                    ),
+                    primary_updated_size
+                    if primary_updated_size is not None
+                    else (
+                        resolved_lib.size_on_disk_gb
+                        if resolved_lib is not None and resolved_lib.size_on_disk_gb > 0
+                        else primary_req.size_gb
+                    ),
+                )
+                poster_url = None
+                for req_item, lib_item, _ in group:
+                    if is_http_url(req_item.poster_url):
+                        poster_url = req_item.poster_url
+                        break
+                    if lib_item is not None and is_http_url(lib_item.poster_url):
+                        poster_url = lib_item.poster_url
+                        break
+                if poster_url is None:
+                    poster_url = await self._resolve_poster_url(primary_req, resolved_lib)
+
+                media_label = "movie" if primary_req.media_type == "movie" else "TV series"
                 message = (
-                    f"Your requested {media_label} **{req.title}** has finished downloading "
+                    f"Your requested {media_label} **{primary_req.title}** has finished downloading "
                     f"and is now available!"
                 )
-                poster_url = await self._resolve_poster_url(req, lib_item)
+                request_ids = [r.id for r, _, _ in group]
+                user_ids = [r.user_id for r, _, _ in group]
                 embed = build_completion_embed(
-                    title=req.title,
-                    media_type=req.media_type,
-                    request_id=req.id,
-                    year=lib_item.year if lib_item is not None else None,
-                    size_gb=updated_size if updated_size is not None else req.size_gb,
+                    title=primary_req.title,
+                    media_type=primary_req.media_type,
+                    request_ids=request_ids,
+                    year=resolved_lib.year if resolved_lib is not None else None,
+                    size_gb=resolved_size,
                     poster_url=poster_url,
                 )
-                await notify_user(
+                await notify_users(
                     self.bot,
                     self.config,
-                    req.user_id,
+                    user_ids,
                     message,
                     embed=embed,
                     prefer_channel=True,
                 )
                 self._log.info(
-                    "Completed request_id=%s user_id=%s media_type=%s title=%r",
-                    req.id,
-                    req.user_id,
-                    req.media_type,
-                    req.title,
+                    "Completed request_ids=%s user_ids=%s media_type=%s title=%r",
+                    request_ids,
+                    list(dict.fromkeys(user_ids)),
+                    primary_req.media_type,
+                    primary_req.title,
                 )
 
         return completed_count

@@ -251,6 +251,29 @@ class ApprovalWorkflow:
                         f"Triggered search for **{dup.library_item.title}** on {service_name}.",
                     )
 
+                if approval.request_id is not None:
+                    await self.db.update_request_status(
+                        approval.request_id,
+                        RequestStatus.DOWNLOADING,
+                        arr_id=dup.library_item.arr_id,
+                    )
+                return (
+                    True,
+                    f"Linked **{dup.library_item.title}** to active download on {service_name}.",
+                )
+
+            if dup.queue_item is not None:
+                if approval.request_id is not None:
+                    await self.db.update_request_status(
+                        approval.request_id,
+                        RequestStatus.DOWNLOADING,
+                        arr_id=dup.queue_item.arr_id,
+                    )
+                return (
+                    True,
+                    f"Linked **{approval.title}** to active download on {service_name}.",
+                )
+
             payload = await self._find_lookup_payload(approval)
             try:
                 added = await self.arr.add_media(approval.media_type, payload)
@@ -296,14 +319,18 @@ class ApprovalWorkflow:
             await self.db.update_request_status(
                 approval.request_id, RequestStatus.DELETED
             )
-        else:
-            active_req = await self.db.find_active_request(
-                media_type=approval.media_type, external_id=approval.external_id
-            )
-            if active_req is not None:
-                await self.db.update_request_status(
-                    active_req.id, RequestStatus.DELETED
-                )
+        await self.db.update_active_requests_status(
+            media_type=approval.media_type,
+            external_id=approval.external_id,
+            status=RequestStatus.DELETED,
+            from_statuses=(
+                RequestStatus.APPROVED,
+                RequestStatus.PENDING,
+                RequestStatus.DOWNLOADING,
+                RequestStatus.COMPLETED,
+                RequestStatus.PENDING_DELETION,
+            ),
+        )
         service_name = "Radarr" if approval.media_type == "movie" else "Sonarr"
         return True, f"Deleted **{approval.title}** from {service_name}."
 

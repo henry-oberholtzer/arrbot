@@ -99,12 +99,13 @@ def build_completion_embed(
     *,
     title: str,
     media_type: str,
-    request_id: int,
+    request_id: int | None = None,
+    request_ids: Sequence[int] | None = None,
     year: int | None = None,
     size_gb: float = 0.0,
     poster_url: str | None = None,
 ) -> discord.Embed:
-    """Build an embed notifying a user that their requested media finished downloading."""
+    """Build an embed notifying requester(s) that their requested media finished downloading."""
     year_suffix = f" ({year})" if year else ""
     embed_title = _truncate(f"{title}{year_suffix}", 256)
     media_label = "movie" if media_type == "movie" else "TV series"
@@ -122,7 +123,17 @@ def build_completion_embed(
         value="Movie" if media_type == "movie" else "TV Series",
         inline=True,
     )
-    embed.add_field(name="Request", value=f"#{request_id}", inline=True)
+    resolved_ids = list(
+        dict.fromkeys(
+            request_ids
+            if request_ids is not None
+            else ([request_id] if request_id is not None else [])
+        )
+    )
+    if resolved_ids:
+        label = "Request" if len(resolved_ids) == 1 else "Requests"
+        value = ", ".join(f"#{rid}" for rid in resolved_ids)
+        embed.add_field(name=label, value=value, inline=True)
     if size_gb > 0:
         embed.add_field(name="Size", value=f"{size_gb:.1f} GB", inline=True)
     if is_http_url(poster_url):

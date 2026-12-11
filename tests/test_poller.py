@@ -504,3 +504,71 @@ async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_m
         assert sent_by_mention["<@202>"].image.url == "https://img/arrival.jpg"
         assert sent_by_mention["<@203>"].image.url is None
         assert sent_by_mention["<@203>"].title == "Indie Film (2025)"
+
+
+async def test_poll_once_notifies_multiple_requesters_in_single_message(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    async with Database(cfg.database.path) as db:
+        req1 = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            arr_id=77,
+            size_gb=12.0,
+            status=RequestStatus.DOWNLOADING,
+            poster_url="https://img/inception.jpg",
+        )
+        req2 = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            arr_id=77,
+            size_gb=12.0,
+            status=RequestStatus.PENDING,
+        )
+
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="movie",
+                        arr_id=77,
+                        external_id=27205,
+                        title="Inception",
+                        year=2010,
+                        size_on_disk_gb=12.0,
+                        monitored=True,
+                        has_file=True,
+                        poster_url="https://img/inception.jpg",
+                    )
+                ]
+            ),
+            get_history=AsyncMock(return_value=[]),
+        )
+
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+        completed = await poller.poll_once()
+
+        assert completed == 2
+        channel.send.assert_awaited_once()
+        sent_text = channel.send.await_args.args[0]
+        assert "<@201> <@202>" in sent_text
+        assert "Inception" in sent_text
+        embed: discord.Embed = channel.send.await_args.kwargs["embed"]
+        req_field = next(f for f in embed.fields if f.name == "Requests")
+        assert req_field.value == f"#{req1.id}, #{req2.id}"
+        assert (await db.get_request(req1.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
+        assert (await db.get_request(req2.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
+
+        # Subsequent poll does not re-notify
+        assert await poller.poll_once() == 0
+        channel.send.assert_awaited_once()

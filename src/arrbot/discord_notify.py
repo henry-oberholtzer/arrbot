@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Sequence
 
 import discord
 
@@ -70,28 +70,29 @@ async def _send_dm(bot: commands.Bot, user_id: int, message: str, *, embed: disc
 async def _send_channel(
     bot: commands.Bot,
     channel_id: int | None,
-    user_id: int,
+    user_ids: Sequence[int],
     message: str,
     *,
     embed: discord.Embed | None,
 ) -> bool:
-    if channel_id is None:
+    if channel_id is None or not user_ids:
         return False
     channel = await resolve_channel(bot, channel_id)
     if channel is None:
         return False
+    mentions = " ".join(f"<@{uid}>" for uid in user_ids)
     try:
         kwargs: dict[str, Any] = {}
         if embed is not None:
             kwargs["embed"] = embed
-        await channel.send(f"<@{user_id}> {message}", **kwargs)
+        await channel.send(f"{mentions} {message}", **kwargs)
         return True
     except discord.DiscordException as exc:
         log_api_error(
             service="discord",
             operation="notify_user_channel",
             error=exc,
-            user_id=user_id,
+            user_id=user_ids[0],
         )
         return False
 
@@ -106,12 +107,49 @@ async def notify_user(
     prefer_channel: bool = False,
 ) -> bool:
     """Send a notification to a user via DM or configured notification channel with fallback."""
+    return await notify_users(
+        bot,
+        config,
+        [user_id],
+        message,
+        embed=embed,
+        prefer_channel=prefer_channel,
+    )
+
+
+async def notify_users(
+    bot: commands.Bot,
+    config: AppConfig,
+    user_ids: Sequence[int],
+    message: str,
+    *,
+    embed: discord.Embed | None = None,
+    prefer_channel: bool = False,
+) -> bool:
+    """Notify one or more users together in one channel message or via DM fallback."""
+    unique_ids = list(dict.fromkeys(user_ids))
+    if not unique_ids:
+        return False
+
     channel_id = config.discord.notification_channel_id
     if prefer_channel:
-        if await _send_channel(bot, channel_id, user_id, message, embed=embed):
+        if await _send_channel(bot, channel_id, unique_ids, message, embed=embed):
             return True
-        return await _send_dm(bot, user_id, message, embed=embed)
+        any_dm_sent = False
+        for uid in unique_ids:
+            if await _send_dm(bot, uid, message, embed=embed):
+                any_dm_sent = True
+        return any_dm_sent
 
-    if await _send_dm(bot, user_id, message, embed=embed):
-        return True
-    return await _send_channel(bot, channel_id, user_id, message, embed=embed)
+    failed_ids: list[int] = []
+    any_dm_sent = False
+    for uid in unique_ids:
+        if await _send_dm(bot, uid, message, embed=embed):
+            any_dm_sent = True
+        else:
+            failed_ids.append(uid)
+
+    if not failed_ids:
+        return any_dm_sent
+    channel_sent = await _send_channel(bot, channel_id, failed_ids, message, embed=embed)
+    return any_dm_sent or channel_sent
