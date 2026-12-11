@@ -866,3 +866,62 @@ async def test_sonarr_requester_tagging_on_add_season_and_multi_user() -> None:
     sonarr.series.get.return_value = updated_series
     await service.tag_requester("tv", 55, 203)
     assert sonarr.series.update.await_args.args[0]["tags"] == [20, 21, 22]
+
+
+async def test_list_tags_tag_label_untag_label_and_library_item_tags() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    radarr.tag.get.return_value = [
+        {"id": 1, "label": "201"},
+        {"id": 2, "label": "Unclaimed"},
+    ]
+    radarr.movie.get.return_value = [
+        {
+            "id": 77,
+            "tmdbId": 27205,
+            "title": "Inception",
+            "monitored": True,
+            "hasFile": True,
+            "tags": [1, 2],
+        }
+    ]
+    sonarr.tag.get.return_value = []
+    sonarr.tag.create.return_value = {"id": 9, "label": "unclaimed"}
+    sonarr.series.get.return_value = {
+        "id": 55,
+        "tvdbId": 371980,
+        "title": "Severance",
+        "monitored": True,
+        "tags": [],
+        "statistics": {"episodeFileCount": 0},
+    }
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    assert await service.list_tags("movie") == {1: "201", 2: "unclaimed"}
+    lib_movies = await service.list_library("movie")
+    assert lib_movies[0].tags == (1, 2)
+
+    # Remove 'unclaimed' from Radarr movie 77
+    radarr.movie.get.return_value = {
+        "id": 77,
+        "tmdbId": 27205,
+        "title": "Inception",
+        "tags": [1, 2],
+    }
+    assert await service.untag_label("movie", 77, "unclaimed") is True
+    assert radarr.movie.update.await_args.args[0]["tags"] == [1]
+    # Idempotent when tag is absent
+    radarr.movie.get.return_value = {
+        "id": 77,
+        "tmdbId": 27205,
+        "title": "Inception",
+        "tags": [1],
+    }
+    assert await service.untag_label("movie", 77, "unclaimed") is False
+
+    # Add 'unclaimed' to Sonarr series 55
+    assert await service.tag_label("tv", 55, "unclaimed") is True
+    assert sonarr.series.update.await_args.args[0]["tags"] == [9]
+    sonarr.series.get.return_value["tags"] = [9]
+    assert await service.tag_label("tv", 55, "unclaimed") is False
