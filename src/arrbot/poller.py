@@ -17,7 +17,11 @@ if TYPE_CHECKING:
     from discord.ext import commands
 
 
-_ACTIVE_POLL_STATUSES = (RequestStatus.APPROVED, RequestStatus.DOWNLOADING)
+_ACTIVE_POLL_STATUSES = (
+    RequestStatus.APPROVED,
+    RequestStatus.PENDING,
+    RequestStatus.DOWNLOADING,
+)
 
 
 class DownloadPoller:

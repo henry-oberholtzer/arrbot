@@ -20,6 +20,7 @@ class RequestStatus(StrEnum):
 
     PENDING_APPROVAL = "pending_approval"
     APPROVED = "approved"
+    PENDING = "pending"
     DOWNLOADING = "downloading"
     COMPLETED = "completed"
     PENDING_DELETION = "pending_deletion"
@@ -57,6 +58,7 @@ NON_QUOTA_STATUSES = (
 ACTIVE_REQUEST_STATUSES = (
     RequestStatus.PENDING_APPROVAL,
     RequestStatus.APPROVED,
+    RequestStatus.PENDING,
     RequestStatus.DOWNLOADING,
     RequestStatus.COMPLETED,
 )

@@ -297,7 +297,7 @@ async def test_approve_request_executes_add_updates_db_logs_and_notifies(
         )
         updated_req = await db.get_request(req.id)
         assert updated_req is not None
-        assert updated_req.status == RequestStatus.DOWNLOADING
+        assert updated_req.status == RequestStatus.PENDING
         assert updated_req.arr_id == 77
 
         updated_app = await db.get_approval(approval.id)

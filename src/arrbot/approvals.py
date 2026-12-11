@@ -234,7 +234,7 @@ class ApprovalWorkflow:
             if approval.request_id is not None:
                 await self.db.update_request_status(
                     approval.request_id,
-                    RequestStatus.DOWNLOADING,
+                    RequestStatus.PENDING,
                     arr_id=added.arr_id,
                 )
             service_name = "Radarr" if approval.media_type == "movie" else "Sonarr"

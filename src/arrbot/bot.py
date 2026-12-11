@@ -38,6 +38,7 @@ INCOMPLETE_REQUEST_STATUSES = frozenset(
     {
         RequestStatus.PENDING_APPROVAL,
         RequestStatus.APPROVED,
+        RequestStatus.PENDING,
         RequestStatus.DOWNLOADING,
     }
 )
@@ -428,7 +429,7 @@ class ArrBot(commands.Bot):
             external_id=result.external_id,
             arr_id=added.arr_id,
             size_gb=result.estimated_size_gb,
-            status=RequestStatus.DOWNLOADING,
+            status=RequestStatus.PENDING,
         )
         log_media_request(
             user_id=interaction.user.id,

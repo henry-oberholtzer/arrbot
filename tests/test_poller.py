@@ -173,6 +173,67 @@ async def test_poll_once_transitions_approved_to_downloading_then_completed(
         assert channel.send.await_count == 1
 
 
+async def test_poll_once_transitions_pending_to_downloading_when_queued(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    async with Database(cfg.database.path) as db:
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            arr_id=77,
+            size_gb=12.0,
+            status=RequestStatus.PENDING,
+        )
+        bot = _make_bot_stub(channel=SimpleNamespace(id=8888, send=AsyncMock()))
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="movie",
+                        arr_id=77,
+                        external_id=27205,
+                        title="Inception",
+                        year=2010,
+                        size_on_disk_gb=0.0,
+                        monitored=True,
+                        has_file=False,
+                    )
+                ]
+            ),
+            get_history=AsyncMock(return_value=[]),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        # Not in queue and no file -> remains PENDING
+        assert await poller.poll_once() == 0
+        assert (await db.get_request(req.id)).status == RequestStatus.PENDING  # type: ignore[union-attr]
+
+        # Appears in queue -> transitions PENDING -> DOWNLOADING
+        arr.get_queue.return_value = [
+            QueueItem(
+                media_type="movie",
+                queue_id=1,
+                arr_id=77,
+                external_id=27205,
+                title="Inception",
+                status="downloading",
+                tracked_download_status="ok",
+                tracked_download_state="downloading",
+                size_gb=12.0,
+                sizeleft_gb=8.0,
+                progress_percent=33.0,
+                timeleft="00:10:00",
+            )
+        ]
+        assert await poller.poll_once() == 0
+        assert (await db.get_request(req.id)).status == RequestStatus.DOWNLOADING  # type: ignore[union-attr]
+
+
 async def test_poll_once_detects_completion_via_imported_history_and_dm_fallback(
     tmp_path: Path,
 ) -> None:

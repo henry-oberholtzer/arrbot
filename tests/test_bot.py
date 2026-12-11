@@ -231,8 +231,19 @@ async def test_request_movies_search_and_direct_submit(make_bot) -> None:
     reqs = await db.list_requests(user_id=201)
     assert len(reqs) == 1
     assert reqs[0].arr_id == 77
-    assert reqs[0].status == RequestStatus.DOWNLOADING
+    assert reqs[0].status == RequestStatus.PENDING
     assert "Requested **Inception**" in select_inter.response.edit_message.await_args.kwargs["content"]
+
+    # Before downloading begins, /requests me and /status label the request as pending
+    me_inter = _make_interaction(user, command_name="requests me")
+    await bot.handle_my_requests_command(me_inter)
+    me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
+    assert "`pending`" in (me_embed.fields[0].value or "")
+
+    status_inter = _make_interaction(user, command_name="status")
+    await bot.handle_status_command(status_inter)
+    status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs["embed"]
+    assert "`pending`" in "\n".join(f.value for f in status_embed.fields if f.value)
 
 
 async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
@@ -614,7 +625,7 @@ async def test_max_requests_confirm_immediate_removal_auto_submits(make_bot) -> 
 
     alice_reqs = await db.list_requests(user_id=201)
     assert any(
-        r.title == "Inception" and r.status == RequestStatus.DOWNLOADING
+        r.title == "Inception" and r.status == RequestStatus.PENDING
         for r in alice_reqs
     )
     msg = confirm_inter.response.edit_message.await_args.kwargs["content"]
