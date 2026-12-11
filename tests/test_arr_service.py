@@ -14,6 +14,9 @@ from arrbot.arr_service import (
     ArrService,
     ArrServiceError,
     DuplicateMediaError,
+    SeasonInfo,
+    SeasonSelection,
+    format_season_label,
     parse_arr_url,
 )
 from arrbot.config import parse_config
@@ -67,6 +70,7 @@ def _make_mock_sonarr() -> SimpleNamespace:
             lookup=AsyncMock(return_value=[]),
             get=AsyncMock(return_value=[]),
             add=AsyncMock(return_value={}),
+            update=AsyncMock(return_value={}),
             delete=AsyncMock(return_value=True),
         ),
         command=SimpleNamespace(
@@ -554,3 +558,193 @@ async def test_search_existing_dispatches_radarr_and_sonarr_commands() -> None:
     radarr.command.execute.side_effect = PyarrConnectionError("offline")
     with pytest.raises(ArrServiceError, match="radarr.search_existing failed"):
         await service.search_existing("movie", 42)
+
+
+def test_season_selection_validation_and_labels() -> None:
+    assert SeasonSelection(season_number=0).label == "Specials (Season 0)"
+    assert SeasonSelection(season_number=3).label == "Season 3"
+    assert SeasonSelection(season_number=3).mode == "season"
+    assert SeasonSelection(future_seasons=True).label == "Future Seasons"
+    assert SeasonSelection(future_seasons=True).mode == "future"
+
+    assert format_season_label("season", 2) == "Season 2"
+    assert format_season_label("season", 0) == "Specials (Season 0)"
+    assert format_season_label("future", None) == "Future Seasons"
+    assert format_season_label(None, None) is None
+
+    with pytest.raises(ValueError):
+        SeasonSelection()
+    with pytest.raises(ValueError):
+        SeasonSelection(season_number=1, future_seasons=True)
+    with pytest.raises(ValueError):
+        SeasonSelection(season_number=-1)
+
+
+async def test_search_and_library_parse_seasons_status_and_queue_season() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    sonarr.series.lookup.return_value = [
+        {
+            "tvdbId": 371980,
+            "title": "Severance",
+            "year": 2022,
+            "status": "continuing",
+            "seasons": [
+                {
+                    "seasonNumber": 0,
+                    "monitored": False,
+                    "statistics": {"episodeCount": 2, "episodeFileCount": 0, "totalEpisodeCount": 2, "sizeOnDisk": 0},
+                },
+                {
+                    "seasonNumber": 2,
+                    "monitored": True,
+                    "statistics": {"episodeCount": 4, "episodeFileCount": 4, "totalEpisodeCount": 10, "sizeOnDisk": 8 * 1024**3},
+                },
+                {
+                    "seasonNumber": 1,
+                    "monitored": True,
+                    "statistics": {"episodeCount": 9, "episodeFileCount": 9, "totalEpisodeCount": 9, "sizeOnDisk": 18 * 1024**3},
+                },
+            ],
+        }
+    ]
+    sonarr.queue.get.return_value = {
+        "totalRecords": 1,
+        "records": [
+            {
+                "id": 91,
+                "seriesId": 15,
+                "series": {"id": 15, "tvdbId": 371980, "title": "Severance"},
+                "episode": {"seasonNumber": 2, "episodeNumber": 5},
+                "status": "downloading",
+                "size": 2 * 1024**3,
+                "sizeleft": 1 * 1024**3,
+            }
+        ],
+    }
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+    results = await service.search("tv", "Severance")
+    assert results[0].series_status == "continuing"
+    assert [s.season_number for s in results[0].seasons] == [0, 1, 2]
+    assert results[0].seasons[1].is_completed is True
+    assert results[0].seasons[2].has_any_file is True
+    assert results[0].seasons[2].is_completed is False
+
+    # Season 1 is NOT in queue (Season 2 is), while Season 2 IS in queue
+    assert (
+        await service.find_in_queue("tv", external_id=371980, season_number=1)
+        is None
+    )
+    q2 = await service.find_in_queue("tv", external_id=371980, season_number=2)
+    assert q2 is not None
+    assert q2.season_number == 2
+    sonarr.queue.get.assert_awaited_with(
+        page=1, page_size=100, includeSeries=True, includeEpisode=True
+    )
+
+
+async def test_add_media_for_specific_season_and_future_seasons() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    sonarr.handler = SimpleNamespace(
+        request=AsyncMock(
+            return_value={
+                "id": 55,
+                "tvdbId": 371980,
+                "title": "Severance",
+                "monitored": True,
+                "monitorNewItems": "all",
+                "statistics": {"episodeFileCount": 0},
+            }
+        )
+    )
+    sonarr.series.add.return_value = {
+        "id": 55,
+        "tvdbId": 371980,
+        "title": "Severance",
+        "monitored": True,
+        "statistics": {"episodeFileCount": 0},
+    }
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+    raw = {
+        "tvdbId": 371980,
+        "title": "Severance",
+        "status": "continuing",
+        "seasons": [
+            {"seasonNumber": 1, "monitored": True},
+            {"seasonNumber": 2, "monitored": True},
+        ],
+    }
+
+    await service.add_media(
+        "tv", raw, skip_duplicate_check=True, season=SeasonSelection(season_number=2)
+    )
+    sent_payload = sonarr.series.add.await_args.args[0]
+    assert sent_payload["seasons"] == [
+        {"seasonNumber": 1, "monitored": False},
+        {"seasonNumber": 2, "monitored": True},
+    ]
+    assert sent_payload["monitorNewItems"] == "none"
+
+    added_future = await service.add_media(
+        "tv", raw, skip_duplicate_check=True, season=SeasonSelection(future_seasons=True)
+    )
+    assert added_future.monitor_new_items == "all"
+    sonarr.handler.request.assert_awaited_once()
+    post_kwargs = sonarr.handler.request.await_args.kwargs
+    assert post_kwargs["method"] == "POST"
+    future_payload = post_kwargs["json_data"]
+    assert future_payload["seasons"] == [
+        {"seasonNumber": 1, "monitored": False},
+        {"seasonNumber": 2, "monitored": False},
+    ]
+    assert future_payload["monitorNewItems"] == "all"
+    assert future_payload["addOptions"]["monitor"] == "future"
+
+
+async def test_request_and_unmonitor_existing_series_seasons() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    existing_raw = {
+        "id": 42,
+        "tvdbId": 371980,
+        "title": "Severance",
+        "monitored": True,
+        "monitorNewItems": "none",
+        "seasons": [
+            {"seasonNumber": 1, "monitored": True},
+            {"seasonNumber": 2, "monitored": False},
+        ],
+        "statistics": {"episodeFileCount": 9},
+    }
+    sonarr.series.get.return_value = existing_raw
+    sonarr.series.update.side_effect = lambda data: data
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    updated = await service.request_series_season(42, SeasonSelection(season_number=2))
+    assert updated.get_season(2) == SeasonInfo(
+        season_number=2,
+        monitored=True,
+        episode_count=0,
+        episode_file_count=0,
+        total_episode_count=0,
+        size_on_disk_gb=0.0,
+    )
+    sonarr.command.execute.assert_awaited_once_with(
+        "SeasonSearch", seriesId=42, seasonNumber=2
+    )
+
+    updated_future = await service.request_series_season(
+        42, SeasonSelection(future_seasons=True)
+    )
+    assert updated_future.monitor_new_items == "all"
+
+    await service.unmonitor_series_season(42, SeasonSelection(season_number=2))
+    unmonitored_payload = sonarr.series.update.await_args.args[0]
+    assert unmonitored_payload["seasons"][1]["monitored"] is False
+
+    await service.search_existing("tv", 42, season_number=2)
+    assert sonarr.command.execute.await_count == 2

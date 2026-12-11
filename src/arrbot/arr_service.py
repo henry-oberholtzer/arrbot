@@ -33,6 +33,77 @@ class DuplicateMediaError(ArrServiceError):
 
 
 @dataclass(frozen=True, slots=True)
+class SeasonInfo:
+    """Normalized Sonarr season metadata and episode statistics."""
+
+    season_number: int
+    monitored: bool
+    episode_count: int
+    episode_file_count: int
+    total_episode_count: int
+    size_on_disk_gb: float
+
+    @property
+    def is_completed(self) -> bool:
+        """Return True when all known episodes in this season have files."""
+        return (
+            self.total_episode_count > 0
+            and self.episode_file_count >= self.total_episode_count
+        )
+
+    @property
+    def has_any_file(self) -> bool:
+        """Return True when at least one episode file exists in this season."""
+        return self.episode_file_count > 0
+
+
+@dataclass(frozen=True, slots=True)
+class SeasonSelection:
+    """User-selected TV season target (a specific season number or future seasons)."""
+
+    season_number: int | None = None
+    future_seasons: bool = False
+
+    def __post_init__(self) -> None:
+        if self.future_seasons and self.season_number is not None:
+            raise ValueError("Cannot set both season_number and future_seasons=True.")
+        if not self.future_seasons and self.season_number is None:
+            raise ValueError("Provide season_number or set future_seasons=True.")
+        if self.season_number is not None and self.season_number < 0:
+            raise ValueError("season_number cannot be negative.")
+
+    @property
+    def mode(self) -> str:
+        """Return persisted mode identifier ('future' or 'season')."""
+        return "future" if self.future_seasons else "season"
+
+    @property
+    def label(self) -> str:
+        """Return human-readable label for Discord UI and notifications."""
+        if self.future_seasons:
+            return "Future Seasons"
+        assert self.season_number is not None
+        if self.season_number == 0:
+            return "Specials (Season 0)"
+        return f"Season {self.season_number}"
+
+
+def format_season_label(
+    season_mode: str | None, season_number: int | None
+) -> str | None:
+    """Format a persisted season mode/number pair into a human-readable label."""
+    if season_mode == "future":
+        return "Future Seasons"
+    if season_mode == "season" or season_number is not None:
+        if season_number is None:
+            return None
+        if season_number == 0:
+            return "Specials (Season 0)"
+        return f"Season {season_number}"
+    return None
+
+
+@dataclass(frozen=True, slots=True)
 class MediaSearchResult:
     """Normalized movie or TV series search result for Discord display."""
 
@@ -46,6 +117,8 @@ class MediaSearchResult:
     in_library: bool
     arr_id: int | None
     raw: dict[str, Any]
+    seasons: tuple[SeasonInfo, ...] = ()
+    series_status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +135,16 @@ class LibraryItem:
     has_file: bool
     poster_url: str | None = None
     overview: str = ""
+    seasons: tuple[SeasonInfo, ...] = ()
+    series_status: str | None = None
+    monitor_new_items: str | None = None
+
+    def get_season(self, season_number: int) -> SeasonInfo | None:
+        """Return season metadata matching ``season_number``, if present."""
+        for season in self.seasons:
+            if season.season_number == season_number:
+                return season
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +163,7 @@ class QueueItem:
     sizeleft_gb: float
     progress_percent: float
     timeleft: str | None
+    season_number: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +176,7 @@ class HistoryItem:
     title: str
     event_type: str
     date: str | None
+    season_number: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +281,53 @@ def _extract_has_file(media_type: str, item: dict[str, Any]) -> bool:
     return int(item.get("episodeFileCount") or 0) > 0
 
 
+def _extract_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _extract_seasons(media_type: str, item: dict[str, Any]) -> tuple[SeasonInfo, ...]:
+    if media_type != "tv":
+        return ()
+    raw_seasons = item.get("seasons")
+    if not isinstance(raw_seasons, list):
+        return ()
+    parsed: list[SeasonInfo] = []
+    for raw in raw_seasons:
+        if not isinstance(raw, dict):
+            continue
+        season_num = _extract_int(raw.get("seasonNumber"))
+        if season_num is None or season_num < 0:
+            continue
+        stats = raw.get("statistics")
+        stats_dict = stats if isinstance(stats, dict) else {}
+        ep_count = _extract_int(stats_dict.get("episodeCount")) or 0
+        ep_file_count = _extract_int(stats_dict.get("episodeFileCount")) or 0
+        total_ep_count = _extract_int(stats_dict.get("totalEpisodeCount")) or ep_count
+        parsed.append(
+            SeasonInfo(
+                season_number=season_num,
+                monitored=bool(raw.get("monitored", False)),
+                episode_count=max(0, ep_count),
+                episode_file_count=max(0, ep_file_count),
+                total_episode_count=max(0, total_ep_count),
+                size_on_disk_gb=_bytes_to_gb(stats_dict.get("sizeOnDisk") or 0),
+            )
+        )
+    parsed.sort(key=lambda s: s.season_number)
+    return tuple(parsed)
+
+
+def _extract_series_status(media_type: str, item: dict[str, Any]) -> str | None:
+    if media_type != "tv":
+        return None
+    status = item.get("status")
+    if isinstance(status, str) and status.strip():
+        return status.strip().lower()
+    return None
+
+
 def _normalize_search_result(media_type: str, raw: dict[str, Any]) -> MediaSearchResult:
     arr_id = raw.get("id")
     has_arr_id = isinstance(arr_id, int) and not isinstance(arr_id, bool) and arr_id > 0
@@ -214,12 +346,15 @@ def _normalize_search_result(media_type: str, raw: dict[str, Any]) -> MediaSearc
         in_library=has_arr_id,
         arr_id=arr_id if has_arr_id else None,
         raw=raw,
+        seasons=_extract_seasons(media_type, raw),
+        series_status=_extract_series_status(media_type, raw),
     )
 
 
 def _normalize_library_item(media_type: str, raw: dict[str, Any]) -> LibraryItem:
     year = raw.get("year")
     resolved_year = year if isinstance(year, int) and not isinstance(year, bool) and year > 0 else None
+    monitor_new = raw.get("monitorNewItems")
     return LibraryItem(
         media_type=media_type,
         arr_id=int(raw["id"]),
@@ -231,6 +366,13 @@ def _normalize_library_item(media_type: str, raw: dict[str, Any]) -> LibraryItem
         has_file=_extract_has_file(media_type, raw),
         poster_url=_extract_poster_url(raw),
         overview=str(raw.get("overview") or "").strip(),
+        seasons=_extract_seasons(media_type, raw),
+        series_status=_extract_series_status(media_type, raw),
+        monitor_new_items=(
+            str(monitor_new).strip().lower()
+            if isinstance(monitor_new, str) and monitor_new.strip()
+            else None
+        ),
     )
 
 
@@ -248,6 +390,14 @@ def _normalize_queue_item(media_type: str, raw: dict[str, Any]) -> QueueItem:
         ext = _extract_external_id(media_type, nested)
         if ext > 0:
             external_id = ext
+
+    season_number: int | None = None
+    if media_type == "tv":
+        ep = raw.get("episode")
+        if isinstance(ep, dict):
+            season_number = _extract_int(ep.get("seasonNumber"))
+        if season_number is None:
+            season_number = _extract_int(raw.get("seasonNumber"))
 
     size_bytes = float(raw.get("size") or 0)
     sizeleft_bytes = float(raw.get("sizeleft") or 0)
@@ -281,6 +431,7 @@ def _normalize_queue_item(media_type: str, raw: dict[str, Any]) -> QueueItem:
         sizeleft_gb=_bytes_to_gb(sizeleft_bytes),
         progress_percent=progress,
         timeleft=str(raw["timeleft"]) if raw.get("timeleft") else None,
+        season_number=season_number,
     )
 
 
@@ -288,6 +439,18 @@ def _normalize_history_item(media_type: str, raw: dict[str, Any]) -> HistoryItem
     nested_key = "movie" if media_type == "movie" else "series"
     arr_id_key = "movieId" if media_type == "movie" else "seriesId"
     nested = raw.get(nested_key) if isinstance(raw.get(nested_key), dict) else {}
+
+    season_number: int | None = None
+    if media_type == "tv":
+        ep = raw.get("episode")
+        if isinstance(ep, dict):
+            season_number = _extract_int(ep.get("seasonNumber"))
+        if season_number is None and isinstance(raw.get("data"), dict):
+            raw_sn = raw["data"].get("seasonNumber")
+            if isinstance(raw_sn, str) and raw_sn.isdigit():
+                season_number = int(raw_sn)
+            else:
+                season_number = _extract_int(raw_sn)
 
     title = (nested.get("title") if isinstance(nested, dict) else None) or raw.get("sourceTitle")
     arr_id = raw.get(arr_id_key)
@@ -298,6 +461,7 @@ def _normalize_history_item(media_type: str, raw: dict[str, Any]) -> HistoryItem
         title=str(title or "Unknown"),
         event_type=str(raw.get("eventType") or "unknown"),
         date=str(raw["date"]) if raw.get("date") else None,
+        season_number=season_number,
     )
 
 
@@ -444,7 +608,11 @@ class ArrService:
             service, client, _ = self._service_meta(mtype)
             page = 1
             page_size = 100
-            extra_params = {"includeMovie": True} if mtype == "movie" else {"includeSeries": True}
+            extra_params = (
+                {"includeMovie": True}
+                if mtype == "movie"
+                else {"includeSeries": True, "includeEpisode": True}
+            )
             while True:
                 payload = await self._call(
                     service,
@@ -474,29 +642,81 @@ class ArrService:
         *,
         arr_id: int | None = None,
         external_id: int | None = None,
+        season_number: int | None = None,
     ) -> QueueItem | None:
         """Find an active queue item matching arr_id or external TMDB/TVDB ID."""
         if arr_id is None and external_id is None:
             raise ValueError("Provide arr_id or external_id to search queue.")
         for item in await self.get_queue(media_type, include_completed=False):
-            if arr_id is not None and item.arr_id == arr_id:
-                return item
-            if external_id is not None and item.external_id == external_id:
-                return item
+            matches_media = (
+                (arr_id is not None and item.arr_id == arr_id)
+                or (external_id is not None and item.external_id == external_id)
+            )
+            if not matches_media:
+                continue
+            if season_number is not None and item.season_number != season_number:
+                continue
+            return item
         return None
 
     async def check_duplicate(
-        self, media_type: str, external_id: int
+        self,
+        media_type: str,
+        external_id: int,
+        *,
+        season: SeasonSelection | None = None,
     ) -> DuplicateCheckResult:
         """Check if media is already present in the library or active queue."""
         normalized = _validate_media_type(media_type)
         library_item = await self.find_in_library(normalized, external_id)
-        queue_item = await self.find_in_queue(
-            normalized,
-            arr_id=library_item.arr_id if library_item else None,
-            external_id=external_id,
-        )
+        if normalized == "tv" and season is not None:
+            if season.future_seasons:
+                queue_item = None
+            else:
+                queue_item = await self.find_in_queue(
+                    normalized,
+                    arr_id=library_item.arr_id if library_item else None,
+                    external_id=external_id,
+                    season_number=season.season_number,
+                )
+        else:
+            queue_item = await self.find_in_queue(
+                normalized,
+                arr_id=library_item.arr_id if library_item else None,
+                external_id=external_id,
+            )
         return DuplicateCheckResult(library_item=library_item, queue_item=queue_item)
+
+    @staticmethod
+    def _prepare_tv_payload_for_season(
+        payload: dict[str, Any], season: SeasonSelection
+    ) -> None:
+        """Configure Sonarr series payload monitoring for a specific season or future seasons."""
+        raw_seasons = payload.get("seasons")
+        if season.future_seasons:
+            if isinstance(raw_seasons, list):
+                for entry in raw_seasons:
+                    if isinstance(entry, dict):
+                        entry["monitored"] = False
+            payload["monitorNewItems"] = "all"
+            return
+
+        assert season.season_number is not None
+        found_target = False
+        if isinstance(raw_seasons, list):
+            for entry in raw_seasons:
+                if isinstance(entry, dict):
+                    is_target = entry.get("seasonNumber") == season.season_number
+                    entry["monitored"] = is_target
+                    if is_target:
+                        found_target = True
+        if not found_target:
+            updated_seasons = list(raw_seasons) if isinstance(raw_seasons, list) else []
+            updated_seasons.append(
+                {"seasonNumber": season.season_number, "monitored": True}
+            )
+            payload["seasons"] = updated_seasons
+        payload["monitorNewItems"] = "none"
 
     async def add_media(
         self,
@@ -504,6 +724,7 @@ class ArrService:
         item: MediaSearchResult | dict[str, Any],
         *,
         skip_duplicate_check: bool = False,
+        season: SeasonSelection | None = None,
     ) -> LibraryItem:
         """Add a movie to Radarr or TV series to Sonarr and trigger search."""
         service, client, cfg = self._service_meta(media_type)
@@ -514,7 +735,7 @@ class ArrService:
             raise ValueError(f"Lookup payload missing valid external ID for {normalized}.")
 
         if not skip_duplicate_check:
-            dup = await self.check_duplicate(normalized, external_id)
+            dup = await self.check_duplicate(normalized, external_id, season=season)
             if dup.queue_item is not None:
                 raise DuplicateMediaError(
                     service,
@@ -541,21 +762,143 @@ class ArrService:
                 ),
             )
         else:
-            added = await self._call(
-                service,
-                "add_series",
-                lambda: client.series.add(
-                    payload,
-                    quality_profile_id=cfg.quality_profile_id,
-                    language_profile_id=1,
-                    root_dir=cfg.root_folder,
-                    monitored=True,
-                    search_for_missing_episodes=True,
-                ),
-            )
+            if season is not None:
+                self._prepare_tv_payload_for_season(payload, season)
+            if season is not None and season.future_seasons:
+                payload["rootFolderPath"] = cfg.root_folder
+                payload["qualityProfileId"] = cfg.quality_profile_id
+                payload["languageProfileId"] = 1
+                payload["seasonFolder"] = True
+                payload["monitored"] = True
+                payload["addOptions"] = {
+                    "ignoreEpisodesWithFiles": False,
+                    "ignoreEpisodesWithoutFiles": False,
+                    "searchForMissingEpisodes": True,
+                    "monitor": "future",
+                }
+                handler = getattr(client, "handler", None)
+                if handler is not None and hasattr(handler, "request"):
+                    added = await self._call(
+                        service,
+                        "add_series",
+                        lambda: handler.request("series", method="POST", json_data=payload),
+                    )
+                else:
+                    added = await self._call(
+                        service,
+                        "add_series",
+                        lambda: client.series.add(
+                            payload,
+                            quality_profile_id=cfg.quality_profile_id,
+                            language_profile_id=1,
+                            root_dir=cfg.root_folder,
+                            monitored=True,
+                            search_for_missing_episodes=True,
+                        ),
+                    )
+            else:
+                added = await self._call(
+                    service,
+                    "add_series",
+                    lambda: client.series.add(
+                        payload,
+                        quality_profile_id=cfg.quality_profile_id,
+                        language_profile_id=1,
+                        root_dir=cfg.root_folder,
+                        monitored=True,
+                        search_for_missing_episodes=True,
+                    ),
+                )
         return _normalize_library_item(normalized, added)
 
-    async def search_existing(self, media_type: str, arr_id: int) -> None:
+    async def _fetch_raw_series(self, arr_id: int) -> dict[str, Any]:
+        """Fetch raw Sonarr series JSON for an existing library entry."""
+        raw = await self._call(
+            "sonarr", "get_series", lambda: self._sonarr.series.get(item_id=arr_id)
+        )
+        if isinstance(raw, list):
+            if not raw or not isinstance(raw[0], dict):
+                raise ArrServiceError("sonarr", "get_series", f"Series {arr_id} not found.")
+            return deepcopy(raw[0])
+        if isinstance(raw, dict) and raw.get("id"):
+            return deepcopy(raw)
+        raise ArrServiceError("sonarr", "get_series", f"Series {arr_id} not found.")
+
+    async def request_series_season(
+        self, arr_id: int, season: SeasonSelection
+    ) -> LibraryItem:
+        """Enable monitoring on a season (or future seasons) of an existing Sonarr series."""
+        if arr_id <= 0:
+            raise ValueError("arr_id must be positive.")
+        series_data = await self._fetch_raw_series(arr_id)
+        series_data["monitored"] = True
+
+        if season.future_seasons:
+            series_data["monitorNewItems"] = "all"
+            updated = await self._call(
+                "sonarr",
+                "update_series",
+                lambda: self._sonarr.series.update(series_data),
+            )
+            return _normalize_library_item("tv", updated)
+
+        assert season.season_number is not None
+        raw_seasons = series_data.get("seasons")
+        seasons_list = list(raw_seasons) if isinstance(raw_seasons, list) else []
+        matched = False
+        for entry in seasons_list:
+            if isinstance(entry, dict) and entry.get("seasonNumber") == season.season_number:
+                entry["monitored"] = True
+                matched = True
+                break
+        if not matched:
+            seasons_list.append(
+                {"seasonNumber": season.season_number, "monitored": True}
+            )
+        series_data["seasons"] = seasons_list
+
+        updated = await self._call(
+            "sonarr",
+            "update_series",
+            lambda: self._sonarr.series.update(series_data),
+        )
+        await self._call(
+            "sonarr",
+            "season_search",
+            lambda: self._sonarr.command.execute(
+                "SeasonSearch", seriesId=arr_id, seasonNumber=season.season_number
+            ),
+        )
+        return _normalize_library_item("tv", updated)
+
+    async def unmonitor_series_season(
+        self, arr_id: int, season: SeasonSelection
+    ) -> None:
+        """Disable monitoring for a specific season (or future seasons) on an existing series."""
+        if arr_id <= 0:
+            raise ValueError("arr_id must be positive.")
+        series_data = await self._fetch_raw_series(arr_id)
+        if season.future_seasons:
+            series_data["monitorNewItems"] = "none"
+        else:
+            raw_seasons = series_data.get("seasons")
+            if isinstance(raw_seasons, list):
+                for entry in raw_seasons:
+                    if isinstance(entry, dict) and entry.get("seasonNumber") == season.season_number:
+                        entry["monitored"] = False
+        await self._call(
+            "sonarr",
+            "update_series",
+            lambda: self._sonarr.series.update(series_data),
+        )
+
+    async def search_existing(
+        self,
+        media_type: str,
+        arr_id: int,
+        *,
+        season_number: int | None = None,
+    ) -> None:
         """Trigger a search in Radarr or Sonarr for an existing library item."""
         if arr_id <= 0:
             raise ValueError("arr_id must be positive.")
@@ -566,6 +909,14 @@ class ArrService:
                 service,
                 "search_existing",
                 lambda: client.command.execute("MoviesSearch", movieIds=[arr_id]),
+            )
+        elif season_number is not None:
+            await self._call(
+                service,
+                "search_existing",
+                lambda: client.command.execute(
+                    "SeasonSearch", seriesId=arr_id, seasonNumber=season_number
+                ),
             )
         else:
             await self._call(
