@@ -84,6 +84,11 @@ class MediaRequest:
     created_at: datetime
     updated_at: datetime
     poster_url: str | None = None
+    season_number: int | None = None
+    season_mode: str | None = None
+    first_episode_notified: bool = False
+    baseline_season_number: int | None = None
+    tracked_season_number: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +111,8 @@ class PendingApproval:
     decided_by: int | None
     decided_at: datetime | None
     created_at: datetime
+    season_number: int | None = None
+    season_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +140,12 @@ CREATE TABLE IF NOT EXISTS media_requests (
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    poster_url TEXT
+    poster_url TEXT,
+    season_number INTEGER,
+    season_mode TEXT,
+    first_episode_notified INTEGER NOT NULL DEFAULT 0,
+    baseline_season_number INTEGER,
+    tracked_season_number INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_requests_user_created
@@ -161,7 +173,9 @@ CREATE TABLE IF NOT EXISTS pending_approvals (
     channel_id INTEGER,
     decided_by INTEGER,
     decided_at TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    season_number INTEGER,
+    season_mode TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_pending_approvals_status
@@ -192,6 +206,25 @@ def _validate_media_type(media_type: str) -> str:
     return normalized
 
 
+def _validate_season_fields(
+    season_mode: str | None, season_number: int | None
+) -> tuple[str | None, int | None]:
+    if season_mode is None and season_number is None:
+        return None, None
+    resolved_mode = season_mode
+    if resolved_mode is None and season_number is not None:
+        resolved_mode = "season"
+    if resolved_mode == "future":
+        if season_number is not None:
+            raise ValueError("season_number must be None when season_mode is 'future'.")
+        return "future", None
+    if resolved_mode == "season":
+        if season_number is None or isinstance(season_number, bool) or season_number < 0:
+            raise ValueError("season_number must be a non-negative integer when season_mode is 'season'.")
+        return "season", season_number
+    raise ValueError(f"season_mode must be 'season', 'future', or None, got {season_mode!r}.")
+
+
 def _row_to_request(row: aiosqlite.Row) -> MediaRequest:
     return MediaRequest(
         id=row["id"],
@@ -206,6 +239,11 @@ def _row_to_request(row: aiosqlite.Row) -> MediaRequest:
         created_at=_parse_dt(row["created_at"]),
         updated_at=_parse_dt(row["updated_at"]),
         poster_url=row["poster_url"],
+        season_number=row["season_number"],
+        season_mode=row["season_mode"],
+        first_episode_notified=bool(row["first_episode_notified"]),
+        baseline_season_number=row["baseline_season_number"],
+        tracked_season_number=row["tracked_season_number"],
     )
 
 
@@ -228,6 +266,8 @@ def _row_to_approval(row: aiosqlite.Row) -> PendingApproval:
         decided_by=row["decided_by"],
         decided_at=decided_at,
         created_at=_parse_dt(row["created_at"]),
+        season_number=row["season_number"],
+        season_mode=row["season_mode"],
     )
 
 
@@ -265,12 +305,42 @@ class Database:
         conn = await aiosqlite.connect(self._path)
         conn.row_factory = aiosqlite.Row
         await conn.executescript(_SCHEMA_SQL)
-        async with conn.execute("PRAGMA table_info(media_requests)") as cursor:
-            columns = {row["name"] for row in await cursor.fetchall()}
-        if "poster_url" not in columns:
-            await conn.execute("ALTER TABLE media_requests ADD COLUMN poster_url TEXT")
+        await self._ensure_columns(
+            conn,
+            "media_requests",
+            (
+                ("poster_url", "TEXT"),
+                ("season_number", "INTEGER"),
+                ("season_mode", "TEXT"),
+                ("first_episode_notified", "INTEGER NOT NULL DEFAULT 0"),
+                ("baseline_season_number", "INTEGER"),
+                ("tracked_season_number", "INTEGER"),
+            ),
+        )
+        await self._ensure_columns(
+            conn,
+            "pending_approvals",
+            (
+                ("season_number", "INTEGER"),
+                ("season_mode", "TEXT"),
+            ),
+        )
         await conn.commit()
         self._conn = conn
+
+    @staticmethod
+    async def _ensure_columns(
+        conn: aiosqlite.Connection,
+        table: str,
+        columns: Sequence[tuple[str, str]],
+    ) -> None:
+        async with conn.execute(f"PRAGMA table_info({table})") as cursor:
+            existing = {row["name"] for row in await cursor.fetchall()}
+        for col_name, col_def in columns:
+            if col_name not in existing:
+                await conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"
+                )
 
     async def close(self) -> None:
         """Close the underlying SQLite connection if open."""
@@ -291,12 +361,18 @@ class Database:
         status: RequestStatus | str = RequestStatus.PENDING_APPROVAL,
         created_at: datetime | None = None,
         poster_url: str | None = None,
+        season_number: int | None = None,
+        season_mode: str | None = None,
+        baseline_season_number: int | None = None,
     ) -> MediaRequest:
         """Insert and return a new media request record."""
         if size_gb < 0:
             raise ValueError("size_gb cannot be negative.")
         conn = self._require_conn()
         normalized_type = _validate_media_type(media_type)
+        resolved_mode, resolved_season = _validate_season_fields(
+            season_mode, season_number
+        )
         resolved_status = RequestStatus(status)
         timestamp = _format_dt(_utc_now(created_at))
 
@@ -304,9 +380,11 @@ class Database:
             """
             INSERT INTO media_requests (
                 user_id, username, media_type, title, external_id,
-                arr_id, size_gb, status, created_at, updated_at, poster_url
+                arr_id, size_gb, status, created_at, updated_at, poster_url,
+                season_number, season_mode, first_episode_notified,
+                baseline_season_number, tracked_season_number
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
             """,
             (
                 user_id,
@@ -320,6 +398,9 @@ class Database:
                 timestamp,
                 timestamp,
                 poster_url,
+                resolved_season,
+                resolved_mode,
+                baseline_season_number,
             ),
         )
         await conn.commit()
@@ -344,8 +425,13 @@ class Database:
         external_id: int,
         user_id: int | None = None,
         statuses: Sequence[RequestStatus] | None = None,
+        season_mode: str | None = None,
+        season_number: int | None = None,
     ) -> tuple[str, list[Any]]:
         normalized_type = _validate_media_type(media_type)
+        resolved_mode, resolved_season = _validate_season_fields(
+            season_mode, season_number
+        )
         target_statuses = tuple(statuses) if statuses is not None else ACTIVE_REQUEST_STATUSES
         if not target_statuses:
             raise ValueError("statuses cannot be empty.")
@@ -363,6 +449,13 @@ class Database:
         if user_id is not None:
             clauses.append("user_id = ?")
             params.append(user_id)
+        if resolved_mode == "future":
+            clauses.append("season_mode = ?")
+            params.append("future")
+        elif resolved_mode == "season":
+            clauses.append("season_mode = ?")
+            clauses.append("season_number = ?")
+            params.extend(["season", resolved_season])
         return " AND ".join(clauses), params
 
     async def find_active_request(
@@ -372,6 +465,8 @@ class Database:
         external_id: int,
         user_id: int | None = None,
         statuses: Sequence[RequestStatus] | None = None,
+        season_mode: str | None = None,
+        season_number: int | None = None,
     ) -> MediaRequest | None:
         """Return the latest active (non-terminal) request for a media item."""
         conn = self._require_conn()
@@ -380,6 +475,8 @@ class Database:
             external_id=external_id,
             user_id=user_id,
             statuses=statuses,
+            season_mode=season_mode,
+            season_number=season_number,
         )
         async with conn.execute(
             f"""
@@ -400,6 +497,8 @@ class Database:
         external_id: int,
         user_id: int | None = None,
         statuses: Sequence[RequestStatus] | None = None,
+        season_mode: str | None = None,
+        season_number: int | None = None,
     ) -> list[MediaRequest]:
         """Return all active requests for a media item ordered oldest-first."""
         conn = self._require_conn()
@@ -408,6 +507,8 @@ class Database:
             external_id=external_id,
             user_id=user_id,
             statuses=statuses,
+            season_mode=season_mode,
+            season_number=season_number,
         )
         async with conn.execute(
             f"""
@@ -428,6 +529,8 @@ class Database:
         status: RequestStatus | str,
         from_statuses: Sequence[RequestStatus] | None = None,
         updated_at: datetime | None = None,
+        season_mode: str | None = None,
+        season_number: int | None = None,
     ) -> int:
         """Update status for all matching active requests on a media item."""
         conn = self._require_conn()
@@ -437,6 +540,8 @@ class Database:
             media_type=media_type,
             external_id=external_id,
             statuses=from_statuses,
+            season_mode=season_mode,
+            season_number=season_number,
         )
         cursor = await conn.execute(
             f"UPDATE media_requests SET status = ?, updated_at = ? WHERE {where_sql}",
@@ -496,8 +601,10 @@ class Database:
         arr_id: int | None = None,
         size_gb: float | None = None,
         updated_at: datetime | None = None,
+        first_episode_notified: bool | None = None,
+        tracked_season_number: int | None = None,
     ) -> MediaRequest | None:
-        """Update a media request's status and optional arr_id/size_gb metadata."""
+        """Update a media request's status and optional tracking metadata."""
         if size_gb is not None and size_gb < 0:
             raise ValueError("size_gb cannot be negative.")
         conn = self._require_conn()
@@ -512,6 +619,12 @@ class Database:
         if size_gb is not None:
             updates.append("size_gb = ?")
             params.append(float(size_gb))
+        if first_episode_notified is not None:
+            updates.append("first_episode_notified = ?")
+            params.append(1 if first_episode_notified else 0)
+        if tracked_season_number is not None:
+            updates.append("tracked_season_number = ?")
+            params.append(tracked_season_number)
 
         params.append(request_id)
         cursor = await conn.execute(
@@ -547,6 +660,8 @@ class Database:
         message_id: int | None = None,
         channel_id: int | None = None,
         created_at: datetime | None = None,
+        season_number: int | None = None,
+        season_mode: str | None = None,
     ) -> PendingApproval:
         """Create a new pending admin approval action."""
         if size_gb < 0:
@@ -554,6 +669,9 @@ class Database:
         conn = self._require_conn()
         resolved_action = ApprovalActionType(action_type)
         normalized_type = _validate_media_type(media_type)
+        resolved_mode, resolved_season = _validate_season_fields(
+            season_mode, season_number
+        )
         timestamp = _format_dt(_utc_now(created_at))
 
         cursor = await conn.execute(
@@ -561,9 +679,9 @@ class Database:
             INSERT INTO pending_approvals (
                 action_type, status, requester_id, requester_name, media_type,
                 title, external_id, arr_id, size_gb, request_id,
-                message_id, channel_id, created_at
+                message_id, channel_id, created_at, season_number, season_mode
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 resolved_action.value,
@@ -579,6 +697,8 @@ class Database:
                 message_id,
                 channel_id,
                 timestamp,
+                resolved_season,
+                resolved_mode,
             ),
         )
         await conn.commit()

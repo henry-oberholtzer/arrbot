@@ -542,3 +542,170 @@ async def test_list_requests_without_limit_returns_all_matching_rows(
 
     unlimited = await db.list_requests(user_id=201, limit=None)
     assert len(unlimited) == 55
+
+
+async def test_season_scoped_requests_approvals_and_milestones(db: Database) -> None:
+    s1 = await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=1,
+    )
+    s2 = await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.PENDING,
+        season_mode="season",
+        season_number=2,
+    )
+    fut = await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.PENDING_APPROVAL,
+        season_mode="future",
+        baseline_season_number=2,
+    )
+
+    assert [r.id for r in await db.find_active_requests(media_type="tv", external_id=371980)] == [
+        s1.id,
+        s2.id,
+        fut.id,
+    ]
+    assert [
+        r.id
+        for r in await db.find_active_requests(
+            media_type="tv",
+            external_id=371980,
+            season_mode="season",
+            season_number=2,
+        )
+    ] == [s2.id]
+    assert (
+        await db.find_active_request(
+            media_type="tv",
+            external_id=371980,
+            season_mode="future",
+        )
+    ) == fut
+
+    updated_fut = await db.update_request_status(
+        fut.id,
+        RequestStatus.DOWNLOADING,
+        arr_id=42,
+        first_episode_notified=True,
+        tracked_season_number=3,
+    )
+    assert updated_fut is not None
+    assert updated_fut.first_episode_notified is True
+    assert updated_fut.baseline_season_number == 2
+    assert updated_fut.tracked_season_number == 3
+
+    approval = await db.create_approval(
+        action_type=ApprovalActionType.REQUEST,
+        requester_id=20,
+        requester_name="bob",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        request_id=fut.id,
+        season_mode="future",
+    )
+    assert approval.season_mode == "future"
+    assert approval.season_number is None
+
+    with pytest.raises(ValueError, match="season_mode"):
+        await db.create_request(
+            user_id=10,
+            username="alice",
+            media_type="tv",
+            title="Bad",
+            external_id=1,
+            season_mode="all",
+        )
+    with pytest.raises(ValueError, match="season_number must be None"):
+        await db.create_request(
+            user_id=10,
+            username="alice",
+            media_type="tv",
+            title="Bad",
+            external_id=1,
+            season_mode="future",
+            season_number=1,
+        )
+    with pytest.raises(ValueError, match="non-negative integer"):
+        await db.create_request(
+            user_id=10,
+            username="alice",
+            media_type="tv",
+            title="Bad",
+            external_id=1,
+            season_mode="season",
+        )
+
+
+async def test_legacy_database_migrates_season_columns(tmp_path: Path) -> None:
+    import aiosqlite
+
+    db_path = tmp_path / "legacy.db"
+    async with aiosqlite.connect(db_path) as conn:
+        await conn.executescript(
+            """
+            CREATE TABLE media_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                username TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                external_id INTEGER NOT NULL,
+                arr_id INTEGER,
+                size_gb REAL NOT NULL DEFAULT 0.0,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE pending_approvals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                action_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                requester_id INTEGER NOT NULL,
+                requester_name TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                external_id INTEGER NOT NULL,
+                arr_id INTEGER,
+                size_gb REAL NOT NULL DEFAULT 0.0,
+                request_id INTEGER,
+                message_id INTEGER,
+                channel_id INTEGER,
+                decided_by INTEGER,
+                decided_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO media_requests (
+                user_id, username, media_type, title, external_id,
+                arr_id, size_gb, status, created_at, updated_at
+            ) VALUES (1, 'alice', 'movie', 'Dune', 438631, 9, 10.0, 'completed', '2026-12-01T12:00:00.000000Z', '2026-12-01T12:00:00.000000Z');
+            """
+        )
+        await conn.commit()
+
+    async with Database(db_path) as migrated:
+        legacy_row = await migrated.get_request(1)
+        assert legacy_row is not None
+        assert legacy_row.title == "Dune"
+        assert legacy_row.poster_url is None
+        assert legacy_row.season_number is None
+        assert legacy_row.season_mode is None
+        assert legacy_row.first_episode_notified is False
+        assert legacy_row.baseline_season_number is None
+        assert legacy_row.tracked_season_number is None
