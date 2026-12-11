@@ -129,6 +129,7 @@ def _make_mock_arr() -> SimpleNamespace:
         search=AsyncMock(return_value=[]),
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
+        tag_movie_requester=AsyncMock(),
         request_series_season=AsyncMock(),
         unmonitor_series_season=AsyncMock(),
         search_existing=AsyncMock(),
@@ -254,7 +255,9 @@ async def test_request_movie_search_and_direct_submit(make_bot) -> None:
     submit_inter = _make_interaction(user)
     await view.submit_button.callback(submit_inter)
 
-    arr.add_media.assert_awaited_once_with("movie", search_item, skip_duplicate_check=True)
+    arr.add_media.assert_awaited_once_with(
+        "movie", search_item, skip_duplicate_check=True, requester_id=201
+    )
     dispatcher.assert_not_awaited()
     reqs = await db.list_requests(user_id=201)
     assert len(reqs) == 1
@@ -364,7 +367,9 @@ async def test_request_switching_options_updates_poster_before_submit(make_bot) 
     # Click Submit -> submits the newly selected second option
     submit_inter = _make_interaction(user)
     await view.submit_button.callback(submit_inter)
-    arr.add_media.assert_awaited_once_with("movie", second, skip_duplicate_check=True)
+    arr.add_media.assert_awaited_once_with(
+        "movie", second, skip_duplicate_check=True, requester_id=201
+    )
     reqs = await db.list_requests(user_id=201)
     assert len(reqs) == 1
     assert reqs[0].external_id == 102
@@ -908,7 +913,9 @@ async def test_max_requests_confirm_immediate_removal_auto_submits(make_bot) -> 
     await view.confirm_button.callback(confirm_inter)
 
     arr.delete_media.assert_awaited_once_with("movie", 50, delete_files=True)
-    arr.add_media.assert_awaited_once_with("movie", new_item, skip_duplicate_check=True)
+    arr.add_media.assert_awaited_once_with(
+        "movie", new_item, skip_duplicate_check=True, requester_id=201
+    )
     assert (await db.get_request(oldest.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
 
     alice_reqs = await db.list_requests(user_id=201)
@@ -979,7 +986,9 @@ async def test_max_requests_deletion_approval_releases_ownership_and_auto_submit
     updated_oldest = await db.get_request(oldest.id)
     assert updated_oldest is not None
     assert updated_oldest.status == RequestStatus.PENDING_DELETION
-    arr.add_media.assert_awaited_once_with("movie", new_item, skip_duplicate_check=True)
+    arr.add_media.assert_awaited_once_with(
+        "movie", new_item, skip_duplicate_check=True, requester_id=201
+    )
 
     usage = await db.get_user_quota_usage(201, window_days=7)
     assert usage.request_count == 1
@@ -1262,7 +1271,9 @@ async def test_completed_request_double_checked_against_arr_reconciles_stale_db(
     await bot._on_request_selected(inter, media_type="movie", result=item)
 
     arr.find_in_library.assert_awaited_once_with("movie", 27205)
-    arr.add_media.assert_awaited_once_with("movie", item, skip_duplicate_check=True)
+    arr.add_media.assert_awaited_once_with(
+        "movie", item, skip_duplicate_check=True, requester_id=201
+    )
     stale_after = await db.get_request(stale.id)
     assert stale_after is not None
     assert stale_after.status == RequestStatus.DELETED
@@ -1819,3 +1830,60 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
     assert "kept for other requester" in release_msg
     arr.delete_media.assert_not_awaited()
     assert (await db.get_request(s3_req.id)).status == RequestStatus.RETAINED  # type: ignore[union-attr]
+
+
+async def test_multi_user_movie_request_tags_all_requesters_in_radarr(make_bot) -> None:
+    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    movie = MediaSearchResult(
+        media_type="movie",
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        overview="Dreams.",
+        poster_url=None,
+        estimated_size_gb=12.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27205, "title": "Inception"},
+    )
+    arr.add_media.return_value = LibraryItem(
+        media_type="movie",
+        arr_id=77,
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+    )
+
+    alice = _make_user(201, "alice")
+    bob = _make_user(202, "bob")
+
+    # Alice submits movie -> add_media receives requester_id=201
+    await bot._on_request_selected(_make_interaction(alice), media_type="movie", result=movie)
+    arr.add_media.assert_awaited_once_with(
+        "movie", movie, skip_duplicate_check=True, requester_id=201
+    )
+
+    # Bob requests the same movie while downloading in queue -> tag_movie_requester(77, 202)
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=arr.add_media.return_value,
+        queue_item=QueueItem(
+            media_type="movie",
+            queue_id=9,
+            arr_id=77,
+            external_id=27205,
+            title="Inception",
+            status="downloading",
+            tracked_download_status="ok",
+            tracked_download_state="downloading",
+            size_gb=12.0,
+            sizeleft_gb=6.0,
+            progress_percent=50.0,
+            timeleft="00:05:00",
+        ),
+    )
+    await bot._on_request_selected(_make_interaction(bob), media_type="movie", result=movie)
+    arr.tag_movie_requester.assert_awaited_once_with(77, 202)
+    assert len(await db.find_active_requests(media_type="movie", external_id=27205)) == 2

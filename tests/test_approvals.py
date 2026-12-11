@@ -96,6 +96,7 @@ def _make_mock_arr() -> SimpleNamespace:
         search=AsyncMock(return_value=[]),
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
+        tag_movie_requester=AsyncMock(),
         request_series_season=AsyncMock(),
         search_existing=AsyncMock(),
         find_in_library=AsyncMock(return_value=None),
@@ -298,7 +299,9 @@ async def test_approve_request_executes_add_updates_db_logs_and_notifies(
             await view.approve_button.callback(admin_inter)
 
         arr.add_media.assert_awaited_once_with(
-            "movie", {"tmdbId": 27205, "title": "Inception", "year": 2010}
+            "movie",
+            {"tmdbId": 27205, "title": "Inception", "year": 2010},
+            requester_id=201,
         )
         updated_req = await db.get_request(req.id)
         assert updated_req is not None
@@ -638,6 +641,7 @@ async def test_approve_second_user_request_for_existing_item_searches_without_er
         await view.approve_button.callback(admin_inter)
 
         arr.add_media.assert_not_awaited()
+        arr.tag_movie_requester.assert_awaited_once_with(77, 202)
         arr.search_existing.assert_awaited_once_with("movie", 77)
         updated = await db.get_request(req.id)
         assert updated is not None
