@@ -147,11 +147,7 @@ def _build_season_select_options(
     return options, resolved_selected
 
 
-def build_media_preview_embed(
-    result: MediaSearchResult,
-    *,
-    selected_season: SeasonSelection | None = None,
-) -> discord.Embed:
+def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
     """Build an embed displaying a media search result and its poster image."""
     year_suffix = f" ({result.year})" if result.year else ""
     title = _truncate(f"{result.title}{year_suffix}", 256)
@@ -163,16 +159,19 @@ def build_media_preview_embed(
         color=discord.Color.blurple(),
     )
 
-    season_prefix = f"Selected: {selected_season.label} • " if selected_season else ""
     if is_http_url(result.poster_url):
         embed.set_image(url=result.poster_url)
-        embed.set_footer(
-            text=f"{season_prefix}Select another option below or click Submit to confirm."
-        )
+        if result.media_type != "tv":
+            embed.set_footer(
+                text="Select another option below or click Submit to confirm."
+            )
     else:
-        embed.set_footer(
-            text=f"{season_prefix}No poster available • Select another option below or click Submit to confirm."
-        )
+        if result.media_type == "tv":
+            embed.set_footer(text="No poster available")
+        else:
+            embed.set_footer(
+                text="No poster available • Select another option below or click Submit to confirm."
+            )
     return embed
 
 
@@ -262,9 +261,7 @@ class _RequestOptionSelect(discord.ui.Select["RequestConfirmView"]):
         if await _reject_unauthorized(interaction, view.requester_id):
             return
         view.select_index(int(self.values[0]))
-        embed = build_media_preview_embed(
-            view.selected_item, selected_season=view.selected_season
-        )
+        embed = build_media_preview_embed(view.selected_item)
         await interaction.response.edit_message(embed=embed, view=view)
 
 
@@ -294,9 +291,7 @@ class _SeasonSelect(discord.ui.Select["RequestConfirmView"]):
             else SeasonSelection(season_number=int(chosen))
         )
         view.select_season(selection)
-        embed = build_media_preview_embed(
-            view.selected_item, selected_season=view.selected_season
-        )
+        embed = build_media_preview_embed(view.selected_item)
         await interaction.response.edit_message(embed=embed, view=view)
 
 

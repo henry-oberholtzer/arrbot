@@ -107,7 +107,7 @@ async def test_tv_request_confirm_view_shows_and_updates_season_dropdown() -> No
     await view.season_select.callback(owner_inter)
     assert view.selected_season == SeasonSelection(future_seasons=True)
     edited_embed = owner_inter.response.edit_message.await_args.kwargs["embed"]
-    assert "Selected: Future Seasons" in (edited_embed.footer.text or "")
+    assert edited_embed.footer.text is None
 
     # Switching to Show 2 (ended) rebuilds season dropdown descending without Future Seasons
     switch_inter = _make_interaction(50)
@@ -187,8 +187,23 @@ async def test_movie_request_confirm_view_has_no_season_dropdown() -> None:
     assert view.season_select is None
     assert view.selected_season is None
     assert view.submit_button.row == 1
-    embed = build_media_preview_embed(movie, selected_season=view.selected_season)
+    embed = build_media_preview_embed(movie)
     assert embed.fields == []
+
+    no_poster_tv = MediaSearchResult(
+        media_type="tv",
+        external_id=103,
+        title="No Poster Show",
+        year=2025,
+        overview="Mystery.",
+        poster_url=None,
+        estimated_size_gb=0.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tvdbId": 103, "title": "No Poster Show"},
+    )
+    tv_no_poster_embed = build_media_preview_embed(no_poster_tv)
+    assert tv_no_poster_embed.footer.text == "No poster available"
 
 
 def test_build_completion_embed_includes_season_label_when_provided() -> None:

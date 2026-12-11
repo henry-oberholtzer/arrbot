@@ -543,9 +543,7 @@ class ArrBot(commands.Bot):
             placeholder=f"Other {'movie' if media_type == 'movie' else 'TV series'} options...",
             dismiss_after=REQUEST_DISMISS_AFTER_SECONDS,
         )
-        embed = build_media_preview_embed(
-            view.selected_item, selected_season=view.selected_season
-        )
+        embed = build_media_preview_embed(view.selected_item)
         sent = await _send_interaction_message(
             interaction,
             f"Search results for **{query}** — review the selection or pick another option, then click **Submit**:",
