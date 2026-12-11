@@ -223,6 +223,12 @@ class ArrBot(commands.Bot):
         async def status_command(interaction: discord.Interaction) -> None:
             await self.handle_status_command(interaction)
 
+        @app_commands.command(
+            name="help", description="Show available commands and how to use them"
+        )
+        async def help_command(interaction: discord.Interaction) -> None:
+            await self.handle_help_command(interaction)
+
         requests_group = app_commands.Group(
             name="requests",
             description="Inspect personal request history, quota usage, and user totals",
@@ -256,6 +262,7 @@ class ArrBot(commands.Bot):
         self.tree.add_command(request_group)
         self.tree.add_command(delete_group)
         self.tree.add_command(status_command)
+        self.tree.add_command(help_command)
         self.tree.add_command(requests_group)
         self.tree.on_error = self.on_app_command_error
 
@@ -1363,5 +1370,72 @@ class ArrBot(commands.Bot):
             embed.description = "\n".join(lines)
         else:
             embed.description = "No counted user requests in this window."
+
+        await _send_interaction_message(interaction, embed=embed, ephemeral=True)
+
+    async def handle_help_command(self, interaction: discord.Interaction) -> None:
+        """Display commands available to the caller, omitting admin commands for non-admins."""
+        caller_is_admin = is_admin(interaction.user, self.config)
+
+        embed = discord.Embed(
+            title="arrbot Commands",
+            description="Here are the slash commands available to you:",
+            color=discord.Color.blurple(),
+        )
+
+        request_lines = [
+            "• `/request movie <name>` — Search Radarr and request a movie",
+            "• `/request tv <name>` — Search Sonarr and request a TV series",
+            "• `/request remove` — Cancel and remove an incomplete or pending request",
+        ]
+        if self.config.discord.notification_channel_id is not None:
+            request_lines.append(
+                f"  *(Use `/request` commands in <#{self.config.discord.notification_channel_id}>)*"
+            )
+        embed.add_field(
+            name="Requests",
+            value="\n".join(request_lines),
+            inline=False,
+        )
+
+        delete_note = (
+            " *(requires admin approval)*"
+            if self.config.approvals.require_for_deletions and not caller_is_admin
+            else ""
+        )
+        embed.add_field(
+            name="Library Management",
+            value="\n".join(
+                [
+                    f"• `/delete movie <name>` — Delete a movie from Radarr{delete_note}",
+                    f"• `/delete tv <name>` — Delete a TV series from Sonarr{delete_note}",
+                ]
+            ),
+            inline=False,
+        )
+
+        embed.add_field(
+            name="Status & Info",
+            value="\n".join(
+                [
+                    "• `/status` — View active downloads, completed media, and your quota",
+                    "• `/requests me [status]` — View your tracked requests and remaining quota",
+                    "• `/help` — Show this help message",
+                ]
+            ),
+            inline=False,
+        )
+
+        if caller_is_admin:
+            embed.add_field(
+                name="Admin Commands",
+                value="\n".join(
+                    [
+                        "• `/requests users [user] [all_time]` — View per-user request counts and GB totals",
+                        "• `/request remove` — Can also cancel other users' incomplete requests",
+                    ]
+                ),
+                inline=False,
+            )
 
         await _send_interaction_message(interaction, embed=embed, ephemeral=True)

@@ -169,7 +169,7 @@ def test_is_admin_checks_user_and_role_ids(tmp_path: Path) -> None:
 async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None:
     bot, _, _, _ = await make_bot(guild_id=12345)
     top_level = {cmd.name: cmd for cmd in bot.tree.get_commands()}
-    assert set(top_level) == {"request", "delete", "status", "requests"}
+    assert set(top_level) == {"request", "delete", "status", "help", "requests"}
 
     req_sub = {c.name for c in top_level["request"].commands}  # type: ignore[attr-defined]
     del_sub = {c.name for c in top_level["delete"].commands}  # type: ignore[attr-defined]
@@ -1404,3 +1404,56 @@ async def test_multiple_users_can_request_same_item_and_safe_cancel_delete(
     )
     arr.delete_media.assert_awaited_once_with("tv", 55, delete_files=True)
     assert (await db.get_request(active_reqs[1].id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+
+
+async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> None:
+    bot, _, _, _ = await make_bot(
+        notification_channel_id=8888,
+        require_for_deletions=True,
+    )
+    regular_user = _make_user(201, "alice")
+    inter = _make_interaction(regular_user, command_name="help")
+
+    help_cmd = bot.tree.get_command("help")
+    assert help_cmd is not None
+    await help_cmd.callback(inter)  # type: ignore[arg-type]
+
+    send_kwargs = inter.response.send_message.await_args.kwargs
+    assert send_kwargs["ephemeral"] is True
+    embed = send_kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    field_map = {f.name: f.value for f in embed.fields}
+
+    assert "Admin Commands" not in field_map
+    combined = "\n".join(field_map.values())
+    assert "/request movie" in combined
+    assert "/request tv" in combined
+    assert "/request remove" in combined
+    assert "<#8888>" in combined
+    assert "/delete movie" in combined
+    assert "/delete tv" in combined
+    assert "requires admin approval" in combined
+    assert "/status" in combined
+    assert "/requests me" in combined
+    assert "/help" in combined
+    assert "/requests users" not in combined
+
+
+async def test_help_command_shows_admin_commands_for_admin_user_and_role(make_bot) -> None:
+    bot, _, _, _ = await make_bot(require_for_deletions=True)
+
+    for admin in (
+        _make_user(100, "admin_user"),
+        _make_user(301, "role_admin", role_ids=(500,)),
+    ):
+        inter = _make_interaction(admin, command_name="help")
+        await bot.handle_help_command(inter)
+
+        send_kwargs = inter.response.send_message.await_args.kwargs
+        assert send_kwargs["ephemeral"] is True
+        embed = send_kwargs["embed"]
+        field_map = {f.name: f.value for f in embed.fields}
+
+        assert "Admin Commands" in field_map
+        assert "/requests users" in field_map["Admin Commands"]
+        assert "requires admin approval" not in field_map["Library Management"]
