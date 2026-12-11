@@ -490,7 +490,9 @@ async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_m
                         overview=(
                             "Taking place after alien crafts land around the world, an expert "
                             "linguist is recruited by the military to determine whether they come "
-                            "in peace or are a threat."
+                            "in peace or are a threat as global tensions escalate and nations "
+                            "prepare for conflict while she races against time to decipher their "
+                            "complex visual language and prevent worldwide catastrophe."
                         ),
                         poster_url="https://img/arrival.jpg",
                         estimated_size_gb=11.0,
@@ -528,7 +530,7 @@ async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_m
         assert sent_by_mention["<@202>"].url == "https://www.themoviedb.org/movie/329865"
         arrival_desc = sent_by_mention["<@202>"].description
         assert arrival_desc is not None
-        assert len(arrival_desc) == 140
+        assert len(arrival_desc) == 280
         assert arrival_desc.endswith("…")
         assert sent_by_mention["<@203>"].image.url is None
         assert sent_by_mention["<@203>"].title == "Indie Film (2025)"
@@ -622,7 +624,7 @@ def test_build_completion_embed_links_external_ids_and_truncates_description() -
     assert movie_embed.footer.text == "Completed"
     assert movie_embed.timestamp == completed_at
 
-    long_desc = "x" * 200
+    long_desc = "x" * 350
     tv_embed = build_completion_embed(
         title="Severance",
         media_type="tv",
@@ -631,8 +633,8 @@ def test_build_completion_embed_links_external_ids_and_truncates_description() -
     )
     assert tv_embed.title == "Severance"
     assert tv_embed.url == "https://www.thetvdb.com/dereferrer/series/371980"
-    assert tv_embed.description == ("x" * 139) + "…"
-    assert len(tv_embed.description) == 140
+    assert tv_embed.description == ("x" * 279) + "…"
+    assert len(tv_embed.description) == 280
     assert tv_embed.fields == []
     assert tv_embed.footer.text == "Completed"
     assert tv_embed.timestamp is not None

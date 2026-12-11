@@ -34,7 +34,7 @@ async def _reject_unauthorized(
     return True
 
 
-_DESCRIPTION_MAX_CHARS = 140
+_DESCRIPTION_MAX_CHARS = 280
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -300,7 +300,6 @@ class RequestConfirmView(discord.ui.View):
         ],
         placeholder: str = "Select another option...",
         timeout: float = 120.0,
-        dismiss_after: float | None = 10.0,
     ) -> None:
         if not items:
             raise ValueError("items must not be empty.")
@@ -309,7 +308,6 @@ class RequestConfirmView(discord.ui.View):
         self.items = list(items[:25])
         self.selected_index = 0
         self.on_submit = on_submit
-        self.dismiss_after = dismiss_after
         self.message: Any | None = None
         self.select = _RequestOptionSelect(
             self.items, placeholder, selected_index=self.selected_index
@@ -386,6 +384,24 @@ class RequestConfirmView(discord.ui.View):
         self.stop()
         await self.on_submit(interaction, self.selected_item, self.selected_season)
 
+    async def _dismiss_message(self, interaction: discord.Interaction) -> None:
+        """Acknowledge a component interaction and delete the ephemeral message immediately."""
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        delete_orig = getattr(interaction, "delete_original_response", None)
+        if inspect.iscoroutinefunction(delete_orig):
+            try:
+                await delete_orig()
+                return
+            except discord.DiscordException:
+                pass
+        delete_fn = getattr(self.message, "delete", None)
+        if inspect.iscoroutinefunction(delete_fn):
+            try:
+                await delete_fn()
+            except discord.DiscordException:
+                pass
+
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=2)
     async def cancel_button(
         self,
@@ -396,14 +412,7 @@ class RequestConfirmView(discord.ui.View):
             return
         self.disable_all()
         self.stop()
-        kwargs: dict[str, Any] = {
-            "content": "Request cancelled.",
-            "embed": None,
-            "view": self,
-        }
-        if self.dismiss_after is not None:
-            kwargs["delete_after"] = self.dismiss_after
-        await interaction.response.edit_message(**kwargs)
+        await self._dismiss_message(interaction)
 
     async def on_timeout(self) -> None:
         """Disable controls and remove timed-out ephemeral search prompts."""

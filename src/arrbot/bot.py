@@ -541,7 +541,6 @@ class ArrBot(commands.Bot):
                 inter, media_type=media_type, result=chosen, season=season
             ),
             placeholder=f"Other {'movie' if media_type == 'movie' else 'TV series'} options...",
-            dismiss_after=REQUEST_DISMISS_AFTER_SECONDS,
         )
         embed = build_media_preview_embed(view.selected_item)
         sent = await _send_interaction_message(

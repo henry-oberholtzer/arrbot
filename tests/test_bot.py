@@ -119,6 +119,7 @@ def _make_interaction(
         channel_id=channel_id,
         response=response,
         followup=followup,
+        delete_original_response=AsyncMock(),
         command=SimpleNamespace(name=command_name),
     )
 
@@ -395,9 +396,9 @@ async def test_request_cancel_button_stops_without_submitting(make_bot) -> None:
 
     arr.add_media.assert_not_awaited()
     assert await db.list_requests(user_id=201) == []
-    edit_kwargs = cancel_inter.response.edit_message.await_args.kwargs
-    assert "cancelled" in edit_kwargs["content"].lower()
-    assert edit_kwargs["embed"] is None
+    cancel_inter.response.defer.assert_awaited_once()
+    cancel_inter.delete_original_response.assert_awaited_once()
+    cancel_inter.response.edit_message.assert_not_awaited()
     assert view.submit_button.disabled
     assert view.cancel_button.disabled
 
@@ -422,8 +423,8 @@ def test_build_media_preview_embed_ignores_non_http_poster_url() -> None:
     assert embed.fields == []
 
 
-def test_build_media_preview_embed_truncates_description_to_140_chars() -> None:
-    long_overview = "a" * 200
+def test_build_media_preview_embed_truncates_description_to_280_chars() -> None:
+    long_overview = "a" * 350
     long_item = MediaSearchResult(
         media_type="movie",
         external_id=2,
@@ -437,8 +438,8 @@ def test_build_media_preview_embed_truncates_description_to_140_chars() -> None:
         raw={},
     )
     embed = build_media_preview_embed(long_item)
-    assert embed.description == ("a" * 139) + "…"
-    assert len(embed.description) == 140
+    assert embed.description == ("a" * 279) + "…"
+    assert len(embed.description) == 280
 
     blank_item = MediaSearchResult(
         media_type="tv",
@@ -1172,10 +1173,18 @@ async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(make_b
     await view.on_timeout()
     prompt_msg.delete.assert_awaited_once()
 
-    # Cancel button also sets delete_after=10s
+    # Cancel button dismisses the ephemeral message immediately
     cancel_inter = _make_interaction(user)
     await view.cancel_button.callback(cancel_inter)
-    assert cancel_inter.response.edit_message.await_args.kwargs["delete_after"] == REQUEST_DISMISS_AFTER_SECONDS
+    cancel_inter.response.defer.assert_awaited_once()
+    cancel_inter.delete_original_response.assert_awaited_once()
+    cancel_inter.response.edit_message.assert_not_awaited()
+
+    # Fallback to message.delete() when delete_original_response is unavailable
+    fallback_inter = _make_interaction(user)
+    del fallback_inter.delete_original_response
+    await view.cancel_button.callback(fallback_inter)
+    assert prompt_msg.delete.await_count == 2
 
     # Stats commands (/status, /requests me, /requests users) must remain manual-dismiss
     await db.create_request(
