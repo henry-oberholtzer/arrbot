@@ -17,6 +17,7 @@ from arrbot.arr_service import (
     LibraryItem,
     MediaSearchResult,
     QueueItem,
+    SeasonInfo,
 )
 from arrbot.bot import ArrBot
 from arrbot.config import parse_config
@@ -645,3 +646,225 @@ def test_build_completion_embed_links_external_ids_and_truncates_description() -
     )
     assert no_id_embed.url is None
     assert no_id_embed.description is None
+
+
+async def test_poll_once_tv_season_two_stage_notifications(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    async with Database(cfg.database.path) as db:
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.PENDING,
+            season_mode="season",
+            season_number=2,
+        )
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+
+        # Season 1 is already 9/9 complete, Season 2 has 1/10 downloaded and Ep 2 in queue
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(
+                return_value=[
+                    QueueItem(
+                        media_type="tv",
+                        queue_id=1,
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance S02E02",
+                        status="downloading",
+                        tracked_download_status="ok",
+                        tracked_download_state="downloading",
+                        size_gb=1.0,
+                        sizeleft_gb=0.5,
+                        progress_percent=50.0,
+                        timeleft="00:05:00",
+                        season_number=2,
+                    )
+                ]
+            ),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="tv",
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        size_on_disk_gb=20.0,
+                        monitored=True,
+                        has_file=True,
+                        seasons=(
+                            SeasonInfo(1, True, 9, 9, 9, 18.0),
+                            SeasonInfo(2, True, 1, 1, 10, 2.0),
+                        ),
+                    )
+                ]
+            ),
+            get_history=AsyncMock(return_value=[]),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        # Poll 1: First episode downloaded -> notify once, keep active (DOWNLOADING)
+        assert await poller.poll_once() == 0
+        channel.send.assert_awaited_once()
+        first_msg = channel.send.await_args.args[0]
+        assert "first episode" in first_msg.lower()
+        assert "Season 2" in first_msg
+        assert "<@201>" in first_msg
+        mid = await db.get_request(req.id)
+        assert mid is not None
+        assert mid.status == RequestStatus.DOWNLOADING
+        assert mid.first_episode_notified is True
+
+        # Poll 2: More episodes downloaded (5/10), still incomplete -> no duplicate alert
+        arr.list_library.return_value = [
+            LibraryItem(
+                media_type="tv",
+                arr_id=15,
+                external_id=371980,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=28.0,
+                monitored=True,
+                has_file=True,
+                seasons=(
+                    SeasonInfo(1, True, 9, 9, 9, 18.0),
+                    SeasonInfo(2, True, 5, 5, 10, 10.0),
+                ),
+            )
+        ]
+        assert await poller.poll_once() == 0
+        assert channel.send.await_count == 1
+
+        # Poll 3: All 10/10 episodes gathered and queue empty -> COMPLETED + completion embed
+        arr.get_queue.return_value = []
+        arr.list_library.return_value = [
+            LibraryItem(
+                media_type="tv",
+                arr_id=15,
+                external_id=371980,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=38.0,
+                monitored=True,
+                has_file=True,
+                seasons=(
+                    SeasonInfo(1, True, 9, 9, 9, 18.0),
+                    SeasonInfo(2, True, 10, 10, 10, 20.0),
+                ),
+            )
+        ]
+        assert await poller.poll_once() == 1
+        assert channel.send.await_count == 2
+        comp_embed = channel.send.await_args.kwargs["embed"]
+        assert comp_embed.title == "Severance (2022) — Season 2"
+        done = await db.get_request(req.id)
+        assert done is not None
+        assert done.status == RequestStatus.COMPLETED
+        assert done.size_gb == pytest.approx(20.0)
+
+
+async def test_poll_once_future_seasons_ignores_old_seasons_and_completes_when_all_gathered(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    async with Database(cfg.database.path) as db:
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.PENDING,
+            created_at=created_at,
+            season_mode="future",
+            baseline_season_number=2,
+        )
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="tv",
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        size_on_disk_gb=38.0,
+                        monitored=True,
+                        has_file=True,
+                        seasons=(
+                            SeasonInfo(1, True, 9, 9, 9, 18.0),
+                            SeasonInfo(2, True, 10, 10, 10, 20.0),
+                        ),
+                    )
+                ]
+            ),
+            get_history=AsyncMock(return_value=[]),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        # Poll 1: Only Seasons 1 & 2 exist -> stays PENDING, no notification
+        assert await poller.poll_once() == 0
+        channel.send.assert_not_awaited()
+        assert (await db.get_request(req.id)).status == RequestStatus.PENDING  # type: ignore[union-attr]
+
+        # Poll 2: Season 3 begins airing & Ep 1 downloads (1/8) -> first-episode notification
+        arr.list_library.return_value = [
+            LibraryItem(
+                media_type="tv",
+                arr_id=15,
+                external_id=371980,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=40.0,
+                monitored=True,
+                has_file=True,
+                seasons=(
+                    SeasonInfo(1, True, 9, 9, 9, 18.0),
+                    SeasonInfo(2, True, 10, 10, 10, 20.0),
+                    SeasonInfo(3, True, 1, 1, 8, 2.0),
+                ),
+            )
+        ]
+        assert await poller.poll_once() == 0
+        channel.send.assert_awaited_once()
+        assert "Season 3" in channel.send.await_args.args[0]
+        mid = await db.get_request(req.id)
+        assert mid is not None
+        assert mid.first_episode_notified is True
+        assert mid.tracked_season_number == 3
+        assert mid.status == RequestStatus.PENDING
+
+        # Poll 3: All 8/8 episodes of Season 3 gathered -> COMPLETED
+        arr.list_library.return_value = [
+            LibraryItem(
+                media_type="tv",
+                arr_id=15,
+                external_id=371980,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=54.0,
+                monitored=True,
+                has_file=True,
+                seasons=(
+                    SeasonInfo(1, True, 9, 9, 9, 18.0),
+                    SeasonInfo(2, True, 10, 10, 10, 20.0),
+                    SeasonInfo(3, True, 8, 8, 8, 16.0),
+                ),
+            )
+        ]
+        assert await poller.poll_once() == 1
+        assert channel.send.await_count == 2
+        assert channel.send.await_args.kwargs["embed"].title == "Severance (2022) — Season 3"
+        done = await db.get_request(req.id)
+        assert done is not None
+        assert done.status == RequestStatus.COMPLETED
