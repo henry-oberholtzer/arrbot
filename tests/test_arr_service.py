@@ -48,7 +48,12 @@ def _make_mock_radarr() -> SimpleNamespace:
             lookup=AsyncMock(return_value=[]),
             get=AsyncMock(return_value=[]),
             add=AsyncMock(return_value={}),
+            update=AsyncMock(return_value={}),
             delete=AsyncMock(return_value=None),
+        ),
+        tag=SimpleNamespace(
+            get=AsyncMock(return_value=[]),
+            create=AsyncMock(return_value={"id": 1, "label": "201"}),
         ),
         command=SimpleNamespace(
             execute=AsyncMock(return_value={"id": 1}),
@@ -748,3 +753,55 @@ async def test_request_and_unmonitor_existing_series_seasons() -> None:
 
     await service.search_existing("tv", 42, season_number=2)
     assert sonarr.command.execute.await_count == 2
+
+
+async def test_radarr_requester_tagging_on_add_and_multi_user_tag_merge() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    radarr.tag.get.return_value = [{"id": 10, "label": "201"}]
+    radarr.tag.create.return_value = {"id": 11, "label": "202"}
+    radarr.movie.add.return_value = {
+        "id": 77,
+        "tmdbId": 27205,
+        "title": "Inception",
+        "year": 2010,
+        "monitored": True,
+        "hasFile": False,
+        "tags": [5, 10],
+    }
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    # First requester adds movie -> reuses existing tag 10 ("201") and merges with existing payload tags
+    await service.add_media(
+        "movie",
+        {"tmdbId": 27205, "title": "Inception", "tags": [5]},
+        skip_duplicate_check=True,
+        requester_id=201,
+    )
+    radarr.tag.create.assert_not_awaited()
+    assert radarr.movie.add.await_args.kwargs["tags"] == [5, 10]
+
+    # Second requester joins existing movie -> creates tag 11 ("202") and keeps tag 10 ("201")
+    radarr.movie.get.return_value = {
+        "id": 77,
+        "tmdbId": 27205,
+        "title": "Inception",
+        "tags": [10],
+    }
+    await service.tag_movie_requester(77, 202)
+    radarr.tag.create.assert_awaited_once_with(label="202")
+    radarr.movie.update.assert_awaited_once()
+    updated_movie = radarr.movie.update.await_args.args[0]
+    assert updated_movie["tags"] == [10, 11]
+
+    # Idempotent if user 201 is already tagged
+    radarr.movie.update.reset_mock()
+    radarr.movie.get.return_value = {
+        "id": 77,
+        "tmdbId": 27205,
+        "title": "Inception",
+        "tags": [10, 11],
+    }
+    await service.tag_movie_requester(77, 201)
+    radarr.movie.update.assert_not_awaited()

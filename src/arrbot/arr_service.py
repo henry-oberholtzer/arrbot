@@ -718,6 +718,70 @@ class ArrService:
             payload["seasons"] = updated_seasons
         payload["monitorNewItems"] = "none"
 
+    async def _ensure_radarr_tag(self, label: str) -> int:
+        """Return the Radarr tag ID for ``label``, creating the tag if needed."""
+        normalized_label = label.strip().lower()
+        if not normalized_label:
+            raise ValueError("Tag label cannot be empty.")
+        existing_tags = await self._call(
+            "radarr", "list_tags", lambda: self._radarr.tag.get()
+        )
+        if isinstance(existing_tags, list):
+            for entry in existing_tags:
+                if not isinstance(entry, dict):
+                    continue
+                entry_label = str(entry.get("label") or "").strip().lower()
+                tag_id = _extract_int(entry.get("id"))
+                if entry_label == normalized_label and tag_id is not None and tag_id > 0:
+                    return tag_id
+
+        created = await self._call(
+            "radarr",
+            "create_tag",
+            lambda: self._radarr.tag.create(label=normalized_label),
+        )
+        created_id = _extract_int(created.get("id")) if isinstance(created, dict) else None
+        if created_id is None or created_id <= 0:
+            raise ArrServiceError(
+                "radarr", "create_tag", f"Invalid tag response for label {normalized_label!r}."
+            )
+        return created_id
+
+    async def _fetch_raw_movie(self, arr_id: int) -> dict[str, Any]:
+        """Fetch raw Radarr movie JSON for an existing library entry."""
+        raw = await self._call(
+            "radarr", "get_movie", lambda: self._radarr.movie.get(item_id=arr_id)
+        )
+        if isinstance(raw, list):
+            if not raw or not isinstance(raw[0], dict):
+                raise ArrServiceError("radarr", "get_movie", f"Movie {arr_id} not found.")
+            return deepcopy(raw[0])
+        if isinstance(raw, dict) and raw.get("id"):
+            return deepcopy(raw)
+        raise ArrServiceError("radarr", "get_movie", f"Movie {arr_id} not found.")
+
+    async def tag_movie_requester(self, arr_id: int, requester_id: int) -> None:
+        """Ensure a movie in Radarr carries the requester's Discord ID tag."""
+        if arr_id <= 0:
+            raise ValueError("arr_id must be positive.")
+        if requester_id <= 0:
+            raise ValueError("requester_id must be positive.")
+        movie_data = await self._fetch_raw_movie(arr_id)
+        tag_id = await self._ensure_radarr_tag(str(requester_id))
+        existing_tags = [
+            t
+            for t in (movie_data.get("tags") or [])
+            if isinstance(t, int) and not isinstance(t, bool)
+        ]
+        if tag_id in existing_tags:
+            return
+        movie_data["tags"] = [*existing_tags, tag_id]
+        await self._call(
+            "radarr",
+            "update_movie",
+            lambda: self._radarr.movie.update(movie_data),
+        )
+
     async def add_media(
         self,
         media_type: str,
@@ -725,6 +789,7 @@ class ArrService:
         *,
         skip_duplicate_check: bool = False,
         season: SeasonSelection | None = None,
+        requester_id: int | None = None,
     ) -> LibraryItem:
         """Add a movie to Radarr or TV series to Sonarr and trigger search."""
         service, client, cfg = self._service_meta(media_type)
@@ -750,17 +815,38 @@ class ArrService:
                 )
 
         if normalized == "movie":
-            added = await self._call(
-                service,
-                "add_movie",
-                lambda: client.movie.add(
-                    payload,
-                    root_dir=cfg.root_folder,
-                    quality_profile_id=cfg.quality_profile_id,
-                    monitored=True,
-                    search_for_movie=True,
-                ),
-            )
+            if requester_id is not None:
+                tag_id = await self._ensure_radarr_tag(str(requester_id))
+                existing_tags = [
+                    t
+                    for t in (payload.get("tags") or [])
+                    if isinstance(t, int) and not isinstance(t, bool)
+                ]
+                merged_tags = list(dict.fromkeys([*existing_tags, tag_id]))
+                added = await self._call(
+                    service,
+                    "add_movie",
+                    lambda: client.movie.add(
+                        payload,
+                        root_dir=cfg.root_folder,
+                        quality_profile_id=cfg.quality_profile_id,
+                        monitored=True,
+                        search_for_movie=True,
+                        tags=merged_tags,
+                    ),
+                )
+            else:
+                added = await self._call(
+                    service,
+                    "add_movie",
+                    lambda: client.movie.add(
+                        payload,
+                        root_dir=cfg.root_folder,
+                        quality_profile_id=cfg.quality_profile_id,
+                        monitored=True,
+                        search_for_movie=True,
+                    ),
+                )
         else:
             if season is not None:
                 self._prepare_tv_payload_for_season(payload, season)
