@@ -43,6 +43,10 @@ Notes:
 .
 ├── AGENTS.md                   # This file
 ├── README.md                   # User-facing features, config docs, and open TODOs
+├── Dockerfile                  # Multi-stage production container image build
+├── docker-compose.yml          # Docker Compose setup mounting ./config:/config
+├── docker-entrypoint.sh        # PUID/PGID permission setup and privilege drop
+├── .dockerignore               # Excludes tests, VCS, caches, and local configs from image
 ├── config.example.toml         # Annotated example TOML configuration
 ├── pyproject.toml              # Project metadata, dependencies, pytest config
 ├── uv.lock                     # Locked dependency graph
@@ -67,7 +71,8 @@ Notes:
     ├── test_db.py
     ├── test_logger.py
     ├── test_poller.py
-    └── test_quotas.py
+    ├── test_quotas.py
+    └── test_views.py
 ```
 
 ## Architecture & Module Responsibilities
@@ -75,7 +80,8 @@ Notes:
 ### Configuration (`src/arrbot/config.py`)
 - Uses stdlib `tomllib` to parse TOML into frozen, slotted dataclasses (`AppConfig` and section configs: `DiscordConfig`, `ArrServiceConfig`, `ApprovalsConfig`, `QuotasConfig`, `DatabaseConfig`, `LoggingConfig`, `PollingConfig`).
 - Validation errors raise `ConfigError` (a `ValueError` subclass).
-- Relative `database.path` values are resolved relative to the config file's parent directory (`:memory:` is preserved).
+- Relative `database.path` and `logging.file` values are resolved relative to the config file's parent directory (`:memory:` is preserved for `database.path`).
+- `ARRBOT_CONFIG_DIR` and `ARRBOT_EXAMPLE_CONFIG` environment variables override `default_config_dir()` and `example_config_path()` (used by the Docker image to target `/config`).
 - `[quotas]` supports `-1` to disable `window_days`, `max_gb`, or `max_requests`. **Always read `QuotasConfig.effective_window_days`, `effective_max_gb`, and `effective_max_requests`** rather than the raw fields so `-1` is normalized to `None`.
 
 ### Persistence (`src/arrbot/db.py`)

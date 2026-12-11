@@ -93,7 +93,7 @@ cp config.example.toml ~/.config/arrbot/config.toml
   - `path` *(optional)*: Path to the SQLite database file. Defaults to `arrbot.db` in the same directory as the configuration file (e.g. `~/.config/arrbot/arrbot.db` on Linux). Relative paths are resolved relative to the configuration file's directory.
 - **`[logging]`** *(optional)*:
   - `level` *(default `"INFO"`)*: Log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`).
-  - `file` *(optional)*: File path to write logs to in addition to stderr.
+  - `file` *(optional)*: File path to write logs to in addition to stderr. Relative paths are resolved relative to the configuration file's directory.
 - **`[polling]`** *(optional)*:
   - `interval_seconds` *(default `60`)*: Interval in seconds for polling Radarr and Sonarr queues/history.
 
@@ -109,6 +109,28 @@ On startup, `arrbot` verifies its connection to Discord and `application_id`, ex
 Or specify a custom config path (the default database location will be alongside that file):
 ```bash
 uv run arrbot --config /path/to/config.toml
+```
+
+## Running with Docker Compose
+
+You can build and run `arrbot` in a container with configuration and SQLite state persisted in an external `./config` directory:
+
+1. Start the container once to generate `./config/config.toml` from `config.example.toml` (or copy `config.example.toml` to `./config/config.toml` beforehand):
+```bash
+docker compose up -d
+```
+
+2. Edit `./config/config.toml` with your Discord, Radarr, and Sonarr settings.
+   - Inside Docker, `localhost` refers to the `arrbot` container itself:
+     - **Host-local Radarr/Sonarr**: use `http://host.docker.internal:7878` and `http://host.docker.internal:8989` (enabled via `extra_hosts` in `docker-compose.yml`).
+     - **Sibling containers on a shared Docker network**: attach the external network in `docker-compose.yml` and use service names (e.g., `http://radarr:7878`, `http://sonarr:8989`).
+     - **Remote / external LAN or WAN URLs**: standard bridge networking provides outbound internet and LAN access for Discord and remote `http(s)://` *arr URLs.
+   - Set `PUID` and `PGID` (default `1000`) and `TZ` (default `UTC`) in your environment or `.env` file if your host `./config` folder requires a specific UID/GID.
+
+3. Start or restart the bot and inspect logs:
+```bash
+docker compose up -d
+docker compose logs -f arrbot
 ```
 
 ## Running Tests
