@@ -503,7 +503,11 @@ async def test_request_ui_omits_estimated_gb_from_options_and_preview_embed() ->
         ),
     ]
 
-    async def _noop(interaction: discord.Interaction, item: MediaSearchResult) -> None:
+    async def _noop(
+        interaction: discord.Interaction,
+        item: MediaSearchResult,
+        season: SeasonSelection | None = None,
+    ) -> None:
         return None
 
     view = RequestConfirmView(requester_id=1, items=items, on_submit=_noop)

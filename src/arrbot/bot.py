@@ -17,6 +17,7 @@ from arrbot.arr_service import (
     DuplicateCheckResult,
     LibraryItem,
     MediaSearchResult,
+    SeasonSelection,
 )
 from arrbot.config import AppConfig
 from arrbot.db import (
@@ -535,13 +536,15 @@ class ArrBot(commands.Bot):
         view = RequestConfirmView(
             requester_id=interaction.user.id,
             items=results,
-            on_submit=lambda inter, chosen: self._on_request_selected(
-                inter, media_type=media_type, result=chosen
+            on_submit=lambda inter, chosen, season: self._on_request_selected(
+                inter, media_type=media_type, result=chosen, season=season
             ),
             placeholder=f"Other {'movie' if media_type == 'movie' else 'TV series'} options...",
             dismiss_after=REQUEST_DISMISS_AFTER_SECONDS,
         )
-        embed = build_media_preview_embed(view.selected_item)
+        embed = build_media_preview_embed(
+            view.selected_item, selected_season=view.selected_season
+        )
         sent = await _send_interaction_message(
             interaction,
             f"Search results for **{query}** — review the selection or pick another option, then click **Submit**:",
@@ -597,6 +600,7 @@ class ArrBot(commands.Bot):
         *,
         media_type: str,
         result: MediaSearchResult,
+        season: SeasonSelection | None = None,
     ) -> None:
         """Process a user's selected movie or TV series request."""
         dup = await self.arr.check_duplicate(media_type, result.external_id)

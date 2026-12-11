@@ -11,6 +11,8 @@ import discord
 from arrbot.arr_service import (
     LibraryItem,
     MediaSearchResult,
+    SeasonInfo,
+    SeasonSelection,
     build_external_media_url,
     is_http_url,
 )
@@ -80,7 +82,101 @@ def _build_media_select_options(
     return options
 
 
-def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
+def _format_season_option_description(
+    season: SeasonInfo, *, in_library: bool
+) -> str | None:
+    if season.is_completed:
+        return _truncate(
+            f"Downloaded • {season.episode_file_count}/{season.total_episode_count} episodes",
+            100,
+        )
+    if season.has_any_file:
+        return _truncate(
+            f"Partial • {season.episode_file_count}/{season.total_episode_count} episodes",
+            100,
+        )
+    if season.monitored and in_library:
+        if season.total_episode_count > 0:
+            return _truncate(f"Monitored • {season.total_episode_count} episodes", 100)
+        return "Monitored"
+    if season.total_episode_count > 0:
+        return _truncate(f"{season.total_episode_count} episodes", 100)
+    return "Upcoming / un-aired"
+
+
+def _default_season_selection(
+    seasons: Sequence[SeasonInfo], *, is_continuing: bool
+) -> SeasonSelection | None:
+    for season in seasons:
+        if season.season_number >= 1 and not season.is_completed:
+            return SeasonSelection(season_number=season.season_number)
+    if is_continuing:
+        return SeasonSelection(future_seasons=True)
+    if seasons:
+        return SeasonSelection(season_number=seasons[0].season_number)
+    return None
+
+
+def _build_season_select_options(
+    result: MediaSearchResult,
+    *,
+    selected_season: SeasonSelection | None = None,
+) -> tuple[list[discord.SelectOption], SeasonSelection | None]:
+    """Build up to 25 season SelectOption items for a TV series search result."""
+    if result.media_type != "tv":
+        return [], None
+
+    is_continuing = (result.series_status or "").lower() == "continuing"
+    sorted_seasons = sorted(result.seasons, key=lambda s: s.season_number)
+    if len(sorted_seasons) < 24:
+        visible_seasons = list(sorted_seasons)
+    else:
+        visible_seasons = list(sorted_seasons[-24:])
+
+    resolved_selected = selected_season or _default_season_selection(
+        visible_seasons, is_continuing=is_continuing
+    )
+
+    options: list[discord.SelectOption] = []
+    for season in visible_seasons:
+        sel = SeasonSelection(season_number=season.season_number)
+        is_default = (
+            resolved_selected is not None
+            and not resolved_selected.future_seasons
+            and resolved_selected.season_number == season.season_number
+        )
+        options.append(
+            discord.SelectOption(
+                label=_truncate(sel.label, 100),
+                value=str(season.season_number),
+                description=_format_season_option_description(
+                    season, in_library=result.in_library
+                ),
+                default=is_default,
+            )
+        )
+
+    if is_continuing:
+        is_default = (
+            resolved_selected is not None and resolved_selected.future_seasons
+        )
+        options.append(
+            discord.SelectOption(
+                label="Future Seasons",
+                value="future",
+                description="Monitor upcoming / un-aired seasons and episodes",
+                default=is_default,
+            )
+        )
+
+    return options, resolved_selected
+
+
+def build_media_preview_embed(
+    result: MediaSearchResult,
+    *,
+    selected_season: SeasonSelection | None = None,
+) -> discord.Embed:
     """Build an embed displaying a media search result and its poster image."""
     year_suffix = f" ({result.year})" if result.year else ""
     title = _truncate(f"{result.title}{year_suffix}", 256)
@@ -92,12 +188,15 @@ def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
         color=discord.Color.blurple(),
     )
 
+    season_prefix = f"Selected: {selected_season.label} • " if selected_season else ""
     if is_http_url(result.poster_url):
         embed.set_image(url=result.poster_url)
-        embed.set_footer(text="Select another option below or click Submit to confirm.")
+        embed.set_footer(
+            text=f"{season_prefix}Select another option below or click Submit to confirm."
+        )
     else:
         embed.set_footer(
-            text="No poster available • Select another option below or click Submit to confirm."
+            text=f"{season_prefix}No poster available • Select another option below or click Submit to confirm."
         )
     return embed
 
@@ -108,13 +207,15 @@ def build_completion_embed(
     media_type: str,
     external_id: int | None = None,
     year: int | None = None,
+    season_label: str | None = None,
     description: str | None = None,
     poster_url: str | None = None,
     completed_at: datetime | None = None,
 ) -> discord.Embed:
     """Build an embed notifying requester(s) that their requested media finished downloading."""
     year_suffix = f" ({year})" if year else ""
-    embed_title = _truncate(f"{title}{year_suffix}", 256)
+    season_suffix = f" — {season_label}" if season_label else ""
+    embed_title = _truncate(f"{title}{year_suffix}{season_suffix}", 256)
     embed_description = _truncate_description(description)
     if completed_at is None:
         resolved_timestamp = datetime.now(timezone.utc)
@@ -173,6 +274,7 @@ class _RequestOptionSelect(discord.ui.Select["RequestConfirmView"]):
             min_values=1,
             max_values=1,
             options=_build_media_select_options(items, selected_index=selected_index),
+            row=0,
         )
 
     def set_selected_index(self, index: int) -> None:
@@ -185,7 +287,41 @@ class _RequestOptionSelect(discord.ui.Select["RequestConfirmView"]):
         if await _reject_unauthorized(interaction, view.requester_id):
             return
         view.select_index(int(self.values[0]))
-        embed = build_media_preview_embed(view.selected_item)
+        embed = build_media_preview_embed(
+            view.selected_item, selected_season=view.selected_season
+        )
+        await interaction.response.edit_message(embed=embed, view=view)
+
+
+class _SeasonSelect(discord.ui.Select["RequestConfirmView"]):
+    def __init__(self, options: list[discord.SelectOption]) -> None:
+        super().__init__(
+            placeholder="Select a season...",
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=1,
+        )
+
+    def set_selected_value(self, value: str) -> None:
+        for option in self.options:
+            option.default = option.value == value
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        assert view is not None
+        if await _reject_unauthorized(interaction, view.requester_id):
+            return
+        chosen = self.values[0]
+        selection = (
+            SeasonSelection(future_seasons=True)
+            if chosen == "future"
+            else SeasonSelection(season_number=int(chosen))
+        )
+        view.select_season(selection)
+        embed = build_media_preview_embed(
+            view.selected_item, selected_season=view.selected_season
+        )
         await interaction.response.edit_message(embed=embed, view=view)
 
 
@@ -197,7 +333,10 @@ class RequestConfirmView(discord.ui.View):
         *,
         requester_id: int,
         items: Sequence[MediaSearchResult],
-        on_submit: Callable[[discord.Interaction, MediaSearchResult], Awaitable[None]],
+        on_submit: Callable[
+            [discord.Interaction, MediaSearchResult, SeasonSelection | None],
+            Awaitable[None],
+        ],
         placeholder: str = "Select another option...",
         timeout: float = 120.0,
         dismiss_after: float | None = 10.0,
@@ -215,19 +354,58 @@ class RequestConfirmView(discord.ui.View):
             self.items, placeholder, selected_index=self.selected_index
         )
         self.add_item(self.select)
+        self.season_select: _SeasonSelect | None = None
+        self.selected_season: SeasonSelection | None = None
+        self._refresh_season_select()
 
     @property
     def selected_item(self) -> MediaSearchResult:
         """Return the currently previewed search result."""
         return self.items[self.selected_index]
 
+    def _place_buttons(self, row: int) -> None:
+        """Move Submit and Cancel buttons to the requested view row cleanly."""
+        for btn in (self.submit_button, self.cancel_button):
+            if btn.row == row:
+                continue
+            self.remove_item(btn)
+            btn.row = row
+            self.add_item(btn)
+
+    def _refresh_season_select(self) -> None:
+        """Rebuild the season dropdown for the currently selected TV show."""
+        if self.season_select is not None:
+            self.remove_item(self.season_select)
+            self.season_select = None
+
+        options, resolved_season = _build_season_select_options(self.selected_item)
+        self.selected_season = resolved_season
+        if options:
+            self.season_select = _SeasonSelect(options)
+            self.add_item(self.season_select)
+            self._place_buttons(2)
+        else:
+            self._place_buttons(1)
+
     def select_index(self, index: int) -> MediaSearchResult:
-        """Update the selected search result index and dropdown default marker."""
+        """Update the selected search result index and refresh season choices."""
         if index < 0 or index >= len(self.items):
             raise IndexError(f"Selection index {index} out of range.")
         self.selected_index = index
         self.select.set_selected_index(index)
+        self._refresh_season_select()
         return self.selected_item
+
+    def select_season(self, season: SeasonSelection) -> SeasonSelection:
+        """Update the selected TV season and dropdown default marker."""
+        target_value = "future" if season.future_seasons else str(season.season_number)
+        if self.season_select is None or not any(
+            opt.value == target_value for opt in self.season_select.options
+        ):
+            raise ValueError(f"Season option {target_value!r} is not available.")
+        self.selected_season = season
+        self.season_select.set_selected_value(target_value)
+        return season
 
     def disable_all(self) -> None:
         """Disable all select menus and buttons on this view."""
@@ -235,7 +413,7 @@ class RequestConfirmView(discord.ui.View):
             if isinstance(child, (discord.ui.Select, discord.ui.Button)):
                 child.disabled = True
 
-    @discord.ui.button(label="Submit", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="Submit", style=discord.ButtonStyle.success, row=2)
     async def submit_button(
         self,
         interaction: discord.Interaction,
@@ -245,9 +423,9 @@ class RequestConfirmView(discord.ui.View):
             return
         self.disable_all()
         self.stop()
-        await self.on_submit(interaction, self.selected_item)
+        await self.on_submit(interaction, self.selected_item, self.selected_season)
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=2)
     async def cancel_button(
         self,
         interaction: discord.Interaction,
