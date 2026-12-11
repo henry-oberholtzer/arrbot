@@ -403,7 +403,7 @@ async def test_queue_filtering_pagination_history_and_status_overview() -> None:
     }
 
     radarr.movie.get.return_value = [
-        {"id": 50, "tmdbId": 500, "title": "Completed Movie", "hasFile": True},
+        {"id": 50, "tmdbId": 500, "title": "Completed Movie", "hasFile": True, "overview": "  A great film.  "},
         {"id": 10, "tmdbId": 100, "title": "Downloading Movie", "hasFile": False},
     ]
     sonarr.series.get.return_value = [
@@ -465,6 +465,8 @@ async def test_queue_filtering_pagination_history_and_status_overview() -> None:
     overview = await service.get_status_overview()
     assert [q.queue_id for q in overview.incomplete] == [4]
     assert [c.title for c in overview.completed] == ["Completed Movie", "Completed Show"]
+    assert overview.completed[0].overview == "A great film."
+    assert overview.completed[1].overview == ""
 
     imported_history = await service.get_history(
         "movie", event_type="downloadFolderImported"

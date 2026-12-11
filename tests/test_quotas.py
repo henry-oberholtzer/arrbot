@@ -427,6 +427,8 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
         await bot.handle_my_requests_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "Quota: 1/2 requests • 15.0/50.0 GB"
+        assert "Deleted Movie" not in (me_embed.fields[0].value or "")
+        assert "Older Series" in (me_embed.fields[0].value or "")
 
         status_inter = _make_interaction(user)
         await bot.handle_status_command(status_inter)

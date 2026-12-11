@@ -117,3 +117,6 @@ uv run arrbot --config /path/to/config.toml
 uv run pytest
 ```
 
+## Changes Needed:
+
+- Requesting TV shows needs to allow the user to choose the season after choosing the show, regardless of if the TV show itself is in the library.

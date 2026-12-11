@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 import inspect
 from typing import Any
 
@@ -74,6 +74,76 @@ INCOMPLETE_REQUEST_STATUSES = frozenset(
     }
 )
 REQUEST_DISMISS_AFTER_SECONDS = 10.0
+_EMBED_FIELD_VALUE_MAX = 1024
+_EMBED_TOTAL_CHAR_BUDGET = 5500
+_EMBED_MAX_FIELDS = 25
+
+
+def _chunk_lines(
+    lines: Sequence[str], max_chars: int = _EMBED_FIELD_VALUE_MAX
+) -> list[str]:
+    """Pack newline-separated lines into chunks each at most ``max_chars`` long."""
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for line in lines:
+        if len(line) > max_chars:
+            line = line[: max_chars - 1] + "…"
+        added_len = len(line) if not current else len(line) + 1
+        if current and current_len + added_len > max_chars:
+            chunks.append("\n".join(current))
+            current = [line]
+            current_len = len(line)
+        else:
+            current.append(line)
+            current_len += added_len
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+def _build_requests_embeds(
+    lines: Sequence[str], *, total_count: int, footer_text: str
+) -> list[discord.Embed]:
+    """Build one or more embeds displaying all request lines within Discord embed limits."""
+    if not lines:
+        embed = discord.Embed(title="Your Requests", color=discord.Color.blue())
+        embed.add_field(
+            name="Tracked Requests (0)",
+            value="No matching requests found.",
+            inline=False,
+        )
+        embed.set_footer(text=footer_text)
+        return [embed]
+
+    chunks = _chunk_lines(lines)
+    embeds: list[discord.Embed] = []
+    current = discord.Embed(title="Your Requests", color=discord.Color.blue())
+    current_chars = len(current.title or "")
+
+    for idx, chunk in enumerate(chunks):
+        field_name = (
+            f"Tracked Requests ({total_count})" if idx == 0 else "Tracked Requests (cont.)"
+        )
+        added_chars = len(field_name) + len(chunk)
+        if current.fields and (
+            len(current.fields) >= _EMBED_MAX_FIELDS
+            or current_chars + added_chars + len(footer_text) > _EMBED_TOTAL_CHAR_BUDGET
+        ):
+            embeds.append(current)
+            current = discord.Embed(
+                title="Your Requests (cont.)", color=discord.Color.blue()
+            )
+            current_chars = len(current.title or "")
+            field_name = "Tracked Requests (cont.)"
+            added_chars = len(field_name) + len(chunk)
+
+        current.add_field(name=field_name, value=chunk, inline=False)
+        current_chars += added_chars
+
+    current.set_footer(text=footer_text)
+    embeds.append(current)
+    return embeds
 
 
 async def _schedule_message_delete(msg: Any, delay: float | None) -> None:
@@ -1269,37 +1339,24 @@ class ArrBot(commands.Bot):
             await interaction.response.defer(ephemeral=True)
 
         summary = await self.quotas.get_user_summary(
-            interaction.user.id, status=normalized_status, limit=15
+            interaction.user.id,
+            status=normalized_status,
+            exclude_statuses=(RequestStatus.DELETED,),
+            limit=None,
         )
-        embed = discord.Embed(
-            title=f"Your Requests ({interaction.user})",
-            color=discord.Color.blue(),
+        lines = [
+            f"{idx + 1} — **{r.title}** [{r.media_type.upper()}, `{r.status.value}`, {r.size_gb:.1f} GB]"
+            for idx, r in enumerate(summary.requests)
+        ]
+        footer_text = self._format_quota_footer(
+            request_count=summary.usage.request_count,
+            total_gb=summary.usage.total_gb,
+            window_days=self.config.quotas.effective_window_days,
         )
-        if summary.requests:
-            lines = [
-                f"• #{r.id} [{r.media_type.upper()}] **{r.title}** — `{r.status.value}` ({r.size_gb:.1f} GB)"
-                for r in summary.requests
-            ]
-            embed.add_field(
-                name=f"Tracked Requests ({len(summary.requests)})",
-                value="\n".join(lines),
-                inline=False,
-            )
-        else:
-            embed.add_field(
-                name="Tracked Requests (0)",
-                value="No matching requests found.",
-                inline=False,
-            )
-
-        embed.set_footer(
-            text=self._format_quota_footer(
-                request_count=summary.usage.request_count,
-                total_gb=summary.usage.total_gb,
-                window_days=self.config.quotas.effective_window_days,
-            )
-        )
-        await _send_interaction_message(interaction, embed=embed, ephemeral=True)
+        for embed in _build_requests_embeds(
+            lines, total_count=len(summary.requests), footer_text=footer_text
+        ):
+            await _send_interaction_message(interaction, embed=embed, ephemeral=True)
 
     async def handle_admin_user_requests_command(
         self,

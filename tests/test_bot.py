@@ -414,7 +414,41 @@ def test_build_media_preview_embed_ignores_non_http_poster_url() -> None:
     embed = build_media_preview_embed(item)
     assert embed.title == "Local Poster"
     assert embed.image.url is None
+    assert embed.description is None
     assert [f.name for f in embed.fields] == ["Type", "Status"]
+
+
+def test_build_media_preview_embed_truncates_description_to_140_chars() -> None:
+    long_overview = "a" * 200
+    long_item = MediaSearchResult(
+        media_type="movie",
+        external_id=2,
+        title="Long Overview",
+        year=2024,
+        overview=long_overview,
+        poster_url=None,
+        estimated_size_gb=0.0,
+        in_library=False,
+        arr_id=None,
+        raw={},
+    )
+    embed = build_media_preview_embed(long_item)
+    assert embed.description == ("a" * 139) + "…"
+    assert len(embed.description) == 140
+
+    blank_item = MediaSearchResult(
+        media_type="tv",
+        external_id=3,
+        title="Blank Overview",
+        year=2024,
+        overview="   ",
+        poster_url=None,
+        estimated_size_gb=0.0,
+        in_library=False,
+        arr_id=None,
+        raw={},
+    )
+    assert build_media_preview_embed(blank_item).description is None
 
 
 async def test_request_ui_omits_estimated_gb_from_options_and_preview_embed() -> None:
@@ -1457,3 +1491,113 @@ async def test_help_command_shows_admin_commands_for_admin_user_and_role(make_bo
         assert "Admin Commands" in field_map
         assert "/requests users" in field_map["Admin Commands"]
         assert "requires admin approval" not in field_map["Library Management"]
+
+
+async def test_requests_me_excludes_deleted_requests(make_bot) -> None:
+    bot, _, db, _ = await make_bot()
+    user = _make_user(201, "alice")
+
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Kept Movie",
+        external_id=27205,
+        size_gb=12.0,
+        status=RequestStatus.COMPLETED,
+    )
+    for idx in range(16):
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title=f"Deleted Movie {idx}",
+            external_id=1000 + idx,
+            size_gb=5.0,
+            status=RequestStatus.DELETED,
+        )
+
+    me_inter = _make_interaction(user, command_name="requests me")
+    await bot.handle_my_requests_command(me_inter)
+    embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
+    assert embed.fields[0].name == "Tracked Requests (1)"
+    assert "Kept Movie" in (embed.fields[0].value or "")
+    assert "Deleted Movie" not in (embed.fields[0].value or "")
+
+    deleted_filter_inter = _make_interaction(user, command_name="requests me")
+    await bot.handle_my_requests_command(deleted_filter_inter, status="deleted")
+    filtered_embed: discord.Embed = deleted_filter_inter.followup.send.await_args.kwargs["embed"]
+    assert filtered_embed.fields[0].name == "Tracked Requests (0)"
+    assert filtered_embed.fields[0].value == "No matching requests found."
+
+
+async def test_requests_me_shows_all_requests_and_chunks_for_discord_limits(
+    make_bot,
+) -> None:
+    bot, _, db, _ = await make_bot(max_requests=20, max_gb=500.0)
+    user = _make_user(201, "alice")
+
+    # 25 non-deleted requests (> old limit of 15 and > 1024-char single field limit)
+    for idx in range(25):
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title=f"Requested Movie Number {idx:02d} With Long Title",
+            external_id=2000 + idx,
+            size_gb=10.0,
+            status=RequestStatus.COMPLETED if idx < 20 else RequestStatus.CANCELLED,
+        )
+
+    me_inter = _make_interaction(user, command_name="requests me")
+    await bot.handle_my_requests_command(me_inter)
+
+    sent_embeds = [call.kwargs["embed"] for call in me_inter.followup.send.await_args_list]
+    assert len(sent_embeds) == 1
+    embed = sent_embeds[0]
+    assert embed.fields[0].name == "Tracked Requests (25)"
+    assert len(embed.fields) >= 2
+    assert all(len(f.value or "") <= 1024 for f in embed.fields)
+    combined = "\n".join(f.value or "" for f in embed.fields)
+    for idx in range(25):
+        assert f"Requested Movie Number {idx:02d} With Long Title" in combined
+    assert embed.footer.text == "7d quota: 20/20 requests • 200.0/500.0 GB"
+
+
+async def test_requests_me_paginates_across_multiple_embeds_when_very_large(
+    make_bot,
+) -> None:
+    bot, _, db, _ = await make_bot(max_requests=-1, max_gb=-1)
+    user = _make_user(201, "alice")
+
+    for idx in range(110):
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title=f"Long Series Title Entry {idx:03d} Extended Name",
+            external_id=5000 + idx,
+            size_gb=1.0,
+            status=RequestStatus.COMPLETED,
+        )
+
+    me_inter = _make_interaction(user, command_name="requests me")
+    await bot.handle_my_requests_command(me_inter)
+
+    sent_embeds = [call.kwargs["embed"] for call in me_inter.followup.send.await_args_list]
+    assert len(sent_embeds) >= 2
+    assert sent_embeds[0].title == "Your Requests"
+    assert sent_embeds[0].fields[0].name == "Tracked Requests (110)"
+    assert sent_embeds[-1].title == "Your Requests (cont.)"
+    assert sent_embeds[-1].footer.text == "7d quota: 110 requests • 110.0 GB"
+
+    combined_lines = []
+    for emb in sent_embeds:
+        assert len(emb) <= 6000
+        assert len(emb.fields) <= 25
+        for field in emb.fields:
+            assert len(field.value or "") <= 1024
+            combined_lines.append(field.value or "")
+    combined = "\n".join(combined_lines)
+    for idx in range(110):
+        assert f"Long Series Title Entry {idx:03d} Extended Name" in combined

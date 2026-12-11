@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -152,6 +153,7 @@ async def test_poll_once_transitions_approved_to_downloading_then_completed(
                 size_on_disk_gb=12.4,
                 monitored=True,
                 has_file=True,
+                overview="A thief who steals corporate secrets through dream-sharing technology.",
             )
         ]
 
@@ -166,13 +168,18 @@ async def test_poll_once_transitions_approved_to_downloading_then_completed(
         assert embed.title == "Inception (2010)"
         assert embed.url == "https://www.themoviedb.org/movie/27205"
         assert embed.image.url == "https://img/inception.jpg"
-        assert "finished downloading" in (embed.description or "")
-        assert not any(f.name == "Size" for f in embed.fields)
+        assert (
+            embed.description
+            == "A thief who steals corporate secrets through dream-sharing technology."
+        )
+        assert embed.fields == []
 
         done_req = await db.get_request(req.id)
         assert done_req is not None
         assert done_req.status == RequestStatus.COMPLETED
         assert done_req.size_gb == pytest.approx(12.4)
+        assert embed.footer.text == "Completed"
+        assert embed.timestamp == done_req.updated_at
 
         still_pending = await db.get_request(pending_req.id)
         assert still_pending is not None
@@ -294,7 +301,7 @@ async def test_poll_once_detects_completion_via_imported_history_and_dm_fallback
         assert "Severance" in user.send.await_args.args[0]
         dm_embed = user.send.await_args.kwargs["embed"]
         assert dm_embed.url == "https://www.thetvdb.com/dereferrer/series/371980"
-        assert not any(f.name == "Size" for f in dm_embed.fields)
+        assert dm_embed.fields == []
         updated = await db.get_request(req.id)
         assert updated is not None
         assert updated.status == RequestStatus.COMPLETED
@@ -440,6 +447,7 @@ async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_m
                         monitored=True,
                         has_file=True,
                         poster_url="https://img/severance.jpg",
+                        overview="Mark leads a team of office workers whose memories have been surgically divided.",
                     )
                 ]
             return [
@@ -478,7 +486,11 @@ async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_m
                         external_id=329865,
                         title="Arrival",
                         year=2016,
-                        overview="",
+                        overview=(
+                            "Taking place after alien crafts land around the world, an expert "
+                            "linguist is recruited by the military to determine whether they come "
+                            "in peace or are a threat."
+                        ),
                         poster_url="https://img/arrival.jpg",
                         estimated_size_gb=11.0,
                         in_library=True,
@@ -502,19 +514,27 @@ async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_m
         assert channel.send.await_count == 3
 
         sent_by_mention = {
-            call.args[0].split()[0]: call.kwargs["embed"]
+            call.args[0].split()[-1]: call.kwargs["embed"]
             for call in channel.send.await_args_list
         }
         assert sent_by_mention["<@201>"].image.url == "https://img/severance.jpg"
         assert sent_by_mention["<@201>"].url == "https://www.thetvdb.com/dereferrer/series/371980"
-        assert "TV series" in (sent_by_mention["<@201>"].description or "")
+        assert (
+            sent_by_mention["<@201>"].description
+            == "Mark leads a team of office workers whose memories have been surgically divided."
+        )
         assert sent_by_mention["<@202>"].image.url == "https://img/arrival.jpg"
         assert sent_by_mention["<@202>"].url == "https://www.themoviedb.org/movie/329865"
+        arrival_desc = sent_by_mention["<@202>"].description
+        assert arrival_desc is not None
+        assert len(arrival_desc) == 140
+        assert arrival_desc.endswith("…")
         assert sent_by_mention["<@203>"].image.url is None
         assert sent_by_mention["<@203>"].title == "Indie Film (2025)"
         assert sent_by_mention["<@203>"].url == "https://www.themoviedb.org/movie/999001"
+        assert sent_by_mention["<@203>"].description is None
         for sent_embed in sent_by_mention.values():
-            assert not any(f.name == "Size" for f in sent_embed.fields)
+            assert sent_embed.fields == []
 
 
 async def test_poll_once_notifies_multiple_requesters_in_single_message(
@@ -575,8 +595,7 @@ async def test_poll_once_notifies_multiple_requesters_in_single_message(
         assert "<@201> <@202>" in sent_text
         assert "Inception" in sent_text
         embed: discord.Embed = channel.send.await_args.kwargs["embed"]
-        req_field = next(f for f in embed.fields if f.name == "Requests")
-        assert req_field.value == f"#{req1.id}, #{req2.id}"
+        assert embed.fields == []
         assert (await db.get_request(req1.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
         assert (await db.get_request(req2.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
 
@@ -585,31 +604,44 @@ async def test_poll_once_notifies_multiple_requesters_in_single_message(
         channel.send.assert_awaited_once()
 
 
-def test_build_completion_embed_links_external_ids_and_omits_size() -> None:
+def test_build_completion_embed_links_external_ids_and_truncates_description() -> None:
+    completed_at = datetime(2026, 12, 10, 22, 30, 0, tzinfo=timezone.utc)
     movie_embed = build_completion_embed(
         title="Inception",
         media_type="movie",
         external_id=27205,
-        request_id=1,
         year=2010,
+        description="A thief enters dreams.",
+        completed_at=completed_at,
     )
     assert movie_embed.title == "Inception (2010)"
     assert movie_embed.url == "https://www.themoviedb.org/movie/27205"
-    assert [f.name for f in movie_embed.fields] == ["Type", "Request"]
+    assert movie_embed.description == "A thief enters dreams."
+    assert movie_embed.fields == []
+    assert movie_embed.footer.text == "Completed"
+    assert movie_embed.timestamp == completed_at
 
+    long_desc = "x" * 200
     tv_embed = build_completion_embed(
         title="Severance",
         media_type="tv",
         external_id=371980,
-        request_ids=[2, 3],
+        description=long_desc,
     )
     assert tv_embed.title == "Severance"
     assert tv_embed.url == "https://www.thetvdb.com/dereferrer/series/371980"
-    assert [f.name for f in tv_embed.fields] == ["Type", "Requests"]
+    assert tv_embed.description == ("x" * 139) + "…"
+    assert len(tv_embed.description) == 140
+    assert tv_embed.fields == []
+    assert tv_embed.footer.text == "Completed"
+    assert tv_embed.timestamp is not None
+    assert tv_embed.timestamp.tzinfo == timezone.utc
 
     no_id_embed = build_completion_embed(
         title="Unknown",
         media_type="movie",
         external_id=0,
+        description="   ",
     )
     assert no_id_embed.url is None
+    assert no_id_embed.description is None

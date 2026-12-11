@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import discord
@@ -128,26 +129,41 @@ class DownloadPoller:
                 return True
         return False
 
-    async def _resolve_poster_url(
-        self, req: MediaRequest, lib_item: LibraryItem | None
-    ) -> str | None:
-        """Resolve an http(s) poster URL from the request, library item, or lookup."""
-        if is_http_url(req.poster_url):
-            return req.poster_url
-        if lib_item is not None and is_http_url(lib_item.poster_url):
-            return lib_item.poster_url
-        if not hasattr(self.arr, "search"):
-            return None
-        try:
-            results = await self.arr.search(req.media_type, req.title, limit=10)
-        except ArrServiceError:
-            return None
-        except Exception:
-            return None
-        for res in results:
-            if res.external_id == req.external_id and is_http_url(res.poster_url):
-                return res.poster_url
-        return None
+    async def _resolve_media_metadata(
+        self,
+        group: Sequence[tuple[MediaRequest, LibraryItem | None]],
+        primary_req: MediaRequest,
+    ) -> tuple[str | None, str | None]:
+        """Resolve an http(s) poster URL and overview description for a completed group."""
+        poster_url: str | None = None
+        overview: str | None = None
+        for req_item, lib_item in group:
+            if poster_url is None:
+                if is_http_url(req_item.poster_url):
+                    poster_url = req_item.poster_url
+                elif lib_item is not None and is_http_url(lib_item.poster_url):
+                    poster_url = lib_item.poster_url
+            if overview is None and lib_item is not None and lib_item.overview.strip():
+                overview = lib_item.overview.strip()
+
+        if (poster_url is None or overview is None) and hasattr(self.arr, "search"):
+            try:
+                results = await self.arr.search(
+                    primary_req.media_type, primary_req.title, limit=10
+                )
+            except (ArrServiceError, Exception):
+                results = []
+            for res in results:
+                if res.external_id != primary_req.external_id:
+                    continue
+                if poster_url is None and is_http_url(res.poster_url):
+                    poster_url = res.poster_url
+                if overview is None and isinstance(res.overview, str) and res.overview.strip():
+                    overview = res.overview.strip()
+                if poster_url is not None and overview is not None:
+                    break
+
+        return poster_url, overview
 
     async def poll_once(self) -> int:
         """Inspect active requests against Radarr/Sonarr and notify on completion.
@@ -209,7 +225,7 @@ class DownloadPoller:
                     if lib_item is not None and lib_item.size_on_disk_gb > 0 and req.size_gb == 0
                     else None
                 )
-                await self.db.update_request_status(
+                updated_req = await self.db.update_request_status(
                     req.id,
                     RequestStatus.COMPLETED,
                     arr_id=resolved_arr_id,
@@ -223,7 +239,9 @@ class DownloadPoller:
                     if req.external_id > 0
                     else (media_type, f"arr:{resolved_arr_id or req.id}")
                 )
-                completed_groups.setdefault(group_key, []).append((req, lib_item))
+                completed_groups.setdefault(group_key, []).append(
+                    (updated_req or req, lib_item)
+                )
 
             for group in completed_groups.values():
                 group.sort(key=lambda entry: (entry[0].created_at, entry[0].id))
@@ -241,16 +259,9 @@ class DownloadPoller:
                         else None
                     )
                 )
-                poster_url = None
-                for req_item, lib_item in group:
-                    if is_http_url(req_item.poster_url):
-                        poster_url = req_item.poster_url
-                        break
-                    if lib_item is not None and is_http_url(lib_item.poster_url):
-                        poster_url = lib_item.poster_url
-                        break
-                if poster_url is None:
-                    poster_url = await self._resolve_poster_url(primary_req, resolved_lib)
+                poster_url, overview = await self._resolve_media_metadata(
+                    group, primary_req
+                )
 
                 media_label = "movie" if primary_req.media_type == "movie" else "TV series"
                 message = (
@@ -262,9 +273,10 @@ class DownloadPoller:
                     title=primary_req.title,
                     media_type=primary_req.media_type,
                     external_id=resolved_external_id,
-                    request_ids=request_ids,
                     year=resolved_lib.year if resolved_lib is not None else None,
+                    description=overview,
                     poster_url=poster_url,
+                    completed_at=primary_req.updated_at,
                 )
                 await notify_users(
                     self.bot,

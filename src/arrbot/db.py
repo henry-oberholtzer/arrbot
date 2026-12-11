@@ -450,11 +450,12 @@ class Database:
         *,
         user_id: int | None = None,
         status: RequestStatus | str | None = None,
+        exclude_statuses: Sequence[RequestStatus | str] | None = None,
         media_type: str | None = None,
-        limit: int = 50,
+        limit: int | None = 50,
     ) -> list[MediaRequest]:
-        """List media requests filtered by optional user, status, and media type."""
-        if limit <= 0:
+        """List media requests filtered by optional user, status, excluded statuses, and media type."""
+        if limit is not None and limit <= 0:
             raise ValueError("limit must be positive.")
         conn = self._require_conn()
         clauses: list[str] = []
@@ -466,14 +467,22 @@ class Database:
         if status is not None:
             clauses.append("status = ?")
             params.append(RequestStatus(status).value)
+        if exclude_statuses:
+            excluded = [RequestStatus(s).value for s in exclude_statuses]
+            placeholders = ", ".join("?" for _ in excluded)
+            clauses.append(f"status NOT IN ({placeholders})")
+            params.extend(excluded)
         if media_type is not None:
             clauses.append("media_type = ?")
             params.append(_validate_media_type(media_type))
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(limit)
+        limit_sql = ""
+        if limit is not None:
+            limit_sql = " LIMIT ?"
+            params.append(limit)
         async with conn.execute(
-            f"SELECT * FROM media_requests {where} ORDER BY created_at DESC, id DESC LIMIT ?",
+            f"SELECT * FROM media_requests {where} ORDER BY created_at DESC, id DESC{limit_sql}",
             params,
         ) as cursor:
             rows = await cursor.fetchall()

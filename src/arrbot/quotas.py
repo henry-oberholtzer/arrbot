@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
 from arrbot.config import AppConfig
-from arrbot.db import Database, MediaRequest, UserQuotaUsage
+from arrbot.db import Database, MediaRequest, RequestStatus, UserQuotaUsage
 from arrbot.permissions import is_admin
 
 
@@ -150,7 +151,8 @@ class QuotaService:
         user_id: int,
         *,
         status: str | None = None,
-        limit: int = 15,
+        exclude_statuses: Sequence[RequestStatus | str] | None = None,
+        limit: int | None = 15,
         now: datetime | None = None,
     ) -> UserTrackingSummary:
         """Return quota usage and recent requests for one user."""
@@ -158,7 +160,10 @@ class QuotaService:
             user_id, window_days=self._config.quotas.effective_window_days, now=now
         )
         requests = await self._db.list_requests(
-            user_id=user_id, status=status, limit=limit
+            user_id=user_id,
+            status=status,
+            exclude_statuses=exclude_statuses,
+            limit=limit,
         )
         rem_reqs, rem_gb = self._remaining(usage)
         return UserTrackingSummary(

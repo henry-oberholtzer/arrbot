@@ -61,6 +61,7 @@ class LibraryItem:
     monitored: bool
     has_file: bool
     poster_url: str | None = None
+    overview: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +230,7 @@ def _normalize_library_item(media_type: str, raw: dict[str, Any]) -> LibraryItem
         monitored=bool(raw.get("monitored", False)),
         has_file=_extract_has_file(media_type, raw),
         poster_url=_extract_poster_url(raw),
+        overview=str(raw.get("overview") or "").strip(),
     )
 
 

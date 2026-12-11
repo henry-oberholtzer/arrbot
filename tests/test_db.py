@@ -522,3 +522,23 @@ async def test_find_active_requests_and_bulk_status_update(db: Database) -> None
     assert (await db.get_request(r1.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
     assert (await db.get_request(r2.id)).status == RequestStatus.PENDING  # type: ignore[union-attr]
     assert (await db.get_request(r3.id)).status == RequestStatus.CANCELLED  # type: ignore[union-attr]
+
+
+async def test_list_requests_without_limit_returns_all_matching_rows(
+    db: Database,
+) -> None:
+    for idx in range(55):
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title=f"Movie {idx}",
+            external_id=100 + idx,
+            status=RequestStatus.COMPLETED,
+        )
+
+    default_limited = await db.list_requests(user_id=201)
+    assert len(default_limited) == 50
+
+    unlimited = await db.list_requests(user_id=201, limit=None)
+    assert len(unlimited) == 55

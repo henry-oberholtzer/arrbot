@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import inspect
 from typing import Any, Awaitable, Callable, Sequence
 
@@ -30,10 +31,21 @@ async def _reject_unauthorized(
     return True
 
 
+_DESCRIPTION_MAX_CHARS = 140
+
+
 def _truncate(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 1] + "…"
+
+
+def _truncate_description(
+    description: str | None, limit: int = _DESCRIPTION_MAX_CHARS
+) -> str | None:
+    """Strip and truncate a media overview description, returning None when empty."""
+    cleaned = description.strip() if isinstance(description, str) else ""
+    return _truncate(cleaned, limit) if cleaned else None
 
 
 def _build_media_select_options(
@@ -72,7 +84,7 @@ def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
     """Build an embed displaying a media search result and its poster image."""
     year_suffix = f" ({result.year})" if result.year else ""
     title = _truncate(f"{result.title}{year_suffix}", 256)
-    description = _truncate(result.overview, 1000) if result.overview else None
+    description = _truncate_description(result.overview)
 
     embed = discord.Embed(
         title=title,
@@ -105,41 +117,30 @@ def build_completion_embed(
     title: str,
     media_type: str,
     external_id: int | None = None,
-    request_id: int | None = None,
-    request_ids: Sequence[int] | None = None,
     year: int | None = None,
+    description: str | None = None,
     poster_url: str | None = None,
+    completed_at: datetime | None = None,
 ) -> discord.Embed:
     """Build an embed notifying requester(s) that their requested media finished downloading."""
     year_suffix = f" ({year})" if year else ""
     embed_title = _truncate(f"{title}{year_suffix}", 256)
-    media_label = "movie" if media_type == "movie" else "TV series"
+    embed_description = _truncate_description(description)
+    if completed_at is None:
+        resolved_timestamp = datetime.now(timezone.utc)
+    elif completed_at.tzinfo is None:
+        resolved_timestamp = completed_at.replace(tzinfo=timezone.utc)
+    else:
+        resolved_timestamp = completed_at.astimezone(timezone.utc)
 
     embed = discord.Embed(
         title=embed_title,
         url=build_external_media_url(media_type, external_id),
-        description=(
-            f"Your requested {media_label} **{title}** has finished downloading "
-            f"and is now available!"
-        ),
+        description=embed_description,
         color=discord.Color.green(),
+        timestamp=resolved_timestamp,
     )
-    embed.add_field(
-        name="Type",
-        value="Movie" if media_type == "movie" else "TV Series",
-        inline=True,
-    )
-    resolved_ids = list(
-        dict.fromkeys(
-            request_ids
-            if request_ids is not None
-            else ([request_id] if request_id is not None else [])
-        )
-    )
-    if resolved_ids:
-        label = "Request" if len(resolved_ids) == 1 else "Requests"
-        value = ", ".join(f"#{rid}" for rid in resolved_ids)
-        embed.add_field(name=label, value=value, inline=True)
+    embed.set_footer(text="Completed")
     if is_http_url(poster_url):
         embed.set_image(url=poster_url)
     return embed
