@@ -86,9 +86,9 @@ Notes:
 
 ### Persistence (`src/arrbot/db.py`)
 - `Database` wraps an `aiosqlite.Connection` and supports `async with Database(path) as db:`.
-- Two tables: `media_requests` and `pending_approvals`.
+- Three tables: `media_requests`, `pending_approvals`, and `media_reports`.
 - `initialize()` runs `_SCHEMA_SQL` (`CREATE TABLE IF NOT EXISTS ...`) and performs additive `PRAGMA table_info` column checks (e.g., adding `poster_url` if absent). Keep migrations idempotent.
-- Domain states use `StrEnum`: `RequestStatus`, `ApprovalActionType`, `ApprovalStatus`.
+- Domain states use `StrEnum`: `RequestStatus`, `ApprovalActionType`, `ApprovalStatus`, `ReportStatus`.
 - Quota-excluded statuses are centralized in `NON_QUOTA_STATUSES` (`REJECTED`, `CANCELLED`, `FAILED`, `DELETED`, `PENDING_DELETION`, `RETAINED`). Active states are in `ACTIVE_REQUEST_STATUSES`.
 - All timestamps are persisted as UTC strings (`_UTC_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"`) via `_utc_now()`, `_format_dt()`, and `_parse_dt()`. Methods accept optional `now`/`created_at`/`updated_at`/`decided_at` arguments for deterministic testing.
 
@@ -103,6 +103,8 @@ Notes:
 - Registered slash commands:
   - `/request movie <name>`, `/request tv <name>`, `/request remove`, `/request sync movie` (admin-only), `/request sync tv` (admin-only) (all restricted to `notification_channel_id` when configured via `_enforce_request_channel`)
   - `/delete movie <name>`, `/delete tv <name>`
+  - `/report movie <name> <issue>`, `/report tv <name> <issue>` (restricted to `notification_channel_id` when configured; alerts `alerts_channel_id` with admin mentions or falls back to admin DMs)
+  - `/resolve <report_id> [note]` (admin-only; updates the alert embed and notifies the reporter via DM with `notification_channel_id` fallback)
   - `/status`
   - `/help` (omits admin commands for non-admins)
   - `/requests me [status]`, `/requests users [user] [all_time]` (admin-only)
