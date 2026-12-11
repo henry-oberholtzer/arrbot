@@ -91,16 +91,6 @@ def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
         description=description,
         color=discord.Color.blurple(),
     )
-    embed.add_field(
-        name="Type",
-        value="Movie" if result.media_type == "movie" else "TV Series",
-        inline=True,
-    )
-    embed.add_field(
-        name="Status",
-        value="In library" if result.in_library else "Available",
-        inline=True,
-    )
 
     if is_http_url(result.poster_url):
         embed.set_image(url=result.poster_url)

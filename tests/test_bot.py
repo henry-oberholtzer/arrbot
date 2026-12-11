@@ -415,7 +415,7 @@ def test_build_media_preview_embed_ignores_non_http_poster_url() -> None:
     assert embed.title == "Local Poster"
     assert embed.image.url is None
     assert embed.description is None
-    assert [f.name for f in embed.fields] == ["Type", "Status"]
+    assert embed.fields == []
 
 
 def test_build_media_preview_embed_truncates_description_to_140_chars() -> None:
@@ -521,7 +521,7 @@ async def test_request_ui_omits_estimated_gb_from_options_and_preview_embed() ->
 
     for item in items:
         embed = build_media_preview_embed(item)
-        assert [f.name for f in embed.fields] == ["Type", "Status"]
+        assert embed.fields == []
 
 
 async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
