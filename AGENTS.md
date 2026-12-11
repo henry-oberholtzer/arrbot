@@ -95,7 +95,7 @@ Notes:
 ### Bot & Slash Commands (`src/arrbot/bot.py`)
 - `ArrBot(commands.Bot)` wires together `Database`, `ArrService`, `QuotaService`, `ApprovalWorkflow`, and `DownloadPoller`. Accepts injected `db`, `arr`, `approval_dispatcher`, and `intents` for unit testing.
 - Registered slash commands:
-  - `/request movie <name>`, `/request tv <name>`, `/request remove` (restricted to `notification_channel_id` when configured via `_enforce_request_channel`)
+  - `/request movie <name>`, `/request tv <name>`, `/request remove`, `/request sync movie` (admin-only), `/request sync tv` (admin-only) (all restricted to `notification_channel_id` when configured via `_enforce_request_channel`)
   - `/delete movie <name>`, `/delete tv <name>`
   - `/status`
   - `/help` (omits admin commands for non-admins)
