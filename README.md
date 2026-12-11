@@ -4,94 +4,113 @@ Discord bot for requesting and managing media on your "arr" stack.
 
 # Features
 
-- Request TV & Movie Series (Sonarr)
+- Request TV series (Sonarr) and movies (Radarr):
 ```
-/request tv [NAME]
-/request movies [NAME]
+/request tv <name>
+/request movies <name>
 ```
-- Delete TV & Movies Series (Sonarr)
+- Delete TV series (Sonarr) and movies (Radarr):
 ```
-/delete tv [NAME]
-/delete movie [NAME]
+/delete tv <name>
+/delete movie <name>
 ```
-- View status of requests, including incomplete and complete (Sonarr & Radarr)
+- View status of active downloads, completed media, and requests (Sonarr & Radarr):
 ```
 /status
 ```
-- Remove incomplete requests (Sonarr & Radarr)
+- Remove incomplete or pending requests:
 ```
-/request
+/request remove
 ```
-
 - Notifications for completed downloads
 - Discord Admin Approval
-    - Set actions from users to be approved by designed admin users
-    - Admin approval for deletion
-    - Admin approval for requests
-- User request tracking
-    - Set limits for either number of GB of requests in a certain window of time
-    - View number of requests each user makes
-    - Users can query their requests and their status
+    - Require designated admin users or roles to approve actions
+    - Configurable approval requirements for requests and deletions
+- User request tracking & quotas
+    - Limit total GB and/or request count within a configurable rolling day window
+    - Users can inspect their own requests and remaining quota (`/requests me`)
+    - Admins can view per-user request counts and GB totals (`/requests users`)
 
-# Implementation Plan
+# Installing and Configuring
 
-Testing should be implemented alongside each step below rather than deferred to the end:
+## Prerequisites
 
-- Set up environment with `uv` package manager:
-    - `discord.py` (Discord bot and slash command library)
-    - `pyarr` (Sonarr & Radarr API bindings)
-    - `aiosqlite` / `sqlite3` (local persistence for requests, approvals, and quotas)
-    - `pytest` & `pytest-asyncio` (unit and integration testing)
-    - Verify test runner setup with an initial smoke test
+- Python 3.12 or newer
+- [`uv`](https://docs.astral.sh/uv/) (recommended) or `pip`
+- Running Radarr and Sonarr instances with API access
+- A Discord bot application and token (with the `bot` and `applications.commands` scopes)
 
-- Set up config
-    - Using `.toml` (with a template `config.example.toml` and validation on startup)
-    - Discord bot token, guild ID, notification channel, and designated admin user/role IDs
-    - API URLs and API keys for Radarr and Sonarr, plus default root folders and quality profiles
-    - Approval policy flags (require admin approval for requests and/or deletions)
-    - User quota settings (max GB and/or request count within a configurable rolling time window)
-    - Tests: validate `.toml` loading, defaults, and missing/invalid config error handling
+## Installation
 
-- Set up logging
-    - All logs should be timestamped
-    - Errors and API failures should be logged
-    - Requests, deletions, and admin approval decisions should be logged with user and media metadata
-    - Tests: verify timestamped log formatting and that request, approval, and error events emit expected log records
+1. Clone the repository and enter the directory:
+```bash
+git clone <repository-url>
+cd arrbot
+```
 
-- Set up database & state persistence
-    - Store media requests (Discord user ID, media type, Radarr/Sonarr/TMDB/TVDB IDs, title, size in GB, status, timestamps)
-    - Track pending admin approval actions (requests and deletions awaiting review)
-    - Support querying request history, counts, and cumulative GB per user over the configured window
-    - Tests: verify schema initialization, CRUD operations, approval state updates, and rolling-window aggregation queries against an isolated test database
+2. Install dependencies with `uv`:
+```bash
+uv sync
+```
 
-- Implement Radarr & Sonarr service layer (`pyarr`)
-    - Search movies (Radarr) and TV series (Sonarr) by name and normalize results for Discord display
-    - Check existing library items and active download queues to avoid duplicate requests
-    - Submit add-media requests and delete-media actions (including file cleanup rules)
-    - Query active queue / history for complete and incomplete statuses and remove/cancel incomplete downloads
-    - Tests: unit test search normalization, duplicate detection, add/delete calls, queue filtering, and API error handling using mocked `pyarr` clients
+## Configuration
 
-- Build Discord bot & slash commands (`discord.py`)
-    - Bot setup, command tree syncing, global error handling, and admin permission checks
-    - `/request tv [NAME]` & `/request movies [NAME]`: search media, present interactive selection UI (select menu/buttons), validate quotas, and either queue for approval or submit to Sonarr/Radarr
-    - `/delete tv [NAME]` & `/delete movie [NAME]`: search existing library, confirm target, and route through admin approval or execute deletion
-    - `/status`: display incomplete and completed requests from Sonarr/Radarr, plus user-specific request status and quota usage
-    - Incomplete request removal command/flow: list a user's (or admin-selected) incomplete/pending requests and remove them from the queue/database
-    - Tests: verify command routing, argument handling, permission checks, and interactive UI callbacks with mocked Discord interactions and service calls
+1. Copy the example configuration file to your application configuration directory:
+   - **Linux**: `~/.config/arrbot/config.toml` (or `$XDG_CONFIG_HOME/arrbot/config.toml`)
+   - **macOS**: `~/Library/Application Support/arrbot/config.toml`
+   - **Windows**: `%APPDATA%\arrbot\config.toml`
 
-- Implement admin approval workflow
-    - Route restricted request/delete actions to designated admin users (via admin channel or DM) with Approve/Deny buttons
-    - Persist pending actions across restarts and update request status once approved or denied
-    - Execute the approved Sonarr/Radarr action and notify the requesting user of the outcome
-    - Tests: verify approve/deny flows, unauthorized click rejection, persisted state transitions, and downstream service execution
+   For example, on Linux:
+```bash
+mkdir -p ~/.config/arrbot
+cp config.example.toml ~/.config/arrbot/config.toml
+```
 
-- Implement user tracking & quota enforcement
-    - Calculate rolling-window GB usage and request counts before accepting new requests
-    - Provide commands/views for users to check their own requests and admins to inspect per-user totals
-    - Tests: verify quota boundary conditions (under/at/over limit, window expiration) and per-user/admin query outputs
+2. Edit the configuration file with your Discord, Radarr, and Sonarr settings:
 
-- Add background polling & notifications
-    - Periodic background task (`discord.ext.tasks`) polling Radarr and Sonarr queues/histories
-    - Transition tracked requests from pending/downloading to completed and send completion notifications to the requesting user/channel
-    - Tests: verify polling state transitions, duplicate-notification prevention, and error resilience with mocked API and Discord clients
+- **`[discord]`** (required):
+  - `token`: Your Discord bot token.
+  - `guild_id` *(optional)*: Discord server ID for instant guild-scoped slash command syncing (omit to sync globally).
+  - `notification_channel_id` *(optional)*: Channel ID for download completion notifications and admin approval prompts.
+  - `admin_user_ids` *(optional)*: List of Discord user IDs with admin permissions.
+  - `admin_role_ids` *(optional)*: List of Discord role IDs with admin permissions.
+- **`[radarr]`** and **`[sonarr]`** (required):
+  - `url`: Base `http://` or `https://` URL for your Radarr/Sonarr instance.
+  - `api_key`: API key from Radarr/Sonarr (**Settings -> General**).
+  - `root_folder`: Root media folder path configured in Radarr/Sonarr (e.g. `"/movies"`, `"/tv"`).
+  - `quality_profile_id` *(optional, default `1`)*: Numeric quality profile ID to assign to new requests.
+  - `timeout_seconds` *(optional, default `15.0`)*: API request timeout in seconds.
+- **`[approvals]`** *(optional)*:
+  - `require_for_requests` *(default `false`)*: Require admin approval before adding requested media.
+  - `require_for_deletions` *(default `false`)*: Require admin approval before deleting media.
+  - When either flag is `true`, at least one entry in `discord.admin_user_ids` or `discord.admin_role_ids` is required.
+- **`[quotas]`** *(optional)*:
+  - `window_days` *(default `7`)*: Rolling window duration in days. Set to `-1` to disable the rolling window and count all requests still linked to the user.
+  - `max_gb` *(optional)*: Maximum total GB a user may request within the window (or total linked GB when `window_days = -1`). Set to `-1` or omit to disable.
+  - `max_requests` *(optional)*: Maximum number of requests a user may make within the window (or total linked requests when `window_days = -1`). Set to `-1` or omit to disable.
+- **`[database]`** *(optional)*:
+  - `path` *(optional)*: Path to the SQLite database file. Defaults to `arrbot.db` in the same directory as the configuration file (e.g. `~/.config/arrbot/arrbot.db` on Linux). Relative paths are resolved relative to the configuration file's directory.
+- **`[logging]`** *(optional)*:
+  - `level` *(default `"INFO"`)*: Log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`).
+  - `file` *(optional)*: File path to write logs to in addition to stderr.
+- **`[polling]`** *(optional)*:
+  - `interval_seconds` *(default `60`)*: Interval in seconds for polling Radarr and Sonarr queues/history.
+
+## Running
+
+Start the bot using the default configuration file (`~/.config/arrbot/config.toml` on Linux):
+```bash
+uv run arrbot
+```
+
+Or specify a custom config path (the default database location will be alongside that file):
+```bash
+uv run arrbot --config /path/to/config.toml
+```
+
+## Running Tests
+
+```bash
+uv run pytest
+```
 
