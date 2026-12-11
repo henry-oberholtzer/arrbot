@@ -1,6 +1,8 @@
 """Unit tests for TOML configuration loading and validation."""
 
+from dataclasses import fields
 from pathlib import Path
+import re
 import discord
 import pytest
 
@@ -62,6 +64,33 @@ def test_load_example_config_succeeds() -> None:
     assert cfg.logging.level == "INFO"
     assert cfg.logging.file is None
     assert cfg.polling.interval_seconds == 60
+
+
+def test_example_config_lists_all_configurable_properties() -> None:
+    """Ensure config.example.toml lists every TOML section and key from AppConfig."""
+    example_path = Path(__file__).resolve().parent.parent / "config.example.toml"
+    cfg = load_config(example_path)
+
+    listed: dict[str, set[str]] = {}
+    current_section: str | None = None
+    for line in example_path.read_text(encoding="utf-8").splitlines():
+        section_match = re.match(r"^\s*\[([a-z_]+)\]\s*$", line)
+        if section_match:
+            current_section = section_match.group(1)
+            listed.setdefault(current_section, set())
+            continue
+        key_match = re.match(r"^\s*(?:#\s*)?([a-z_]+)\s*=", line)
+        if key_match and current_section is not None:
+            listed[current_section].add(key_match.group(1))
+
+    expected = {
+        section_field.name: {
+            prop_field.name for prop_field in fields(getattr(cfg, section_field.name))
+        }
+        for section_field in fields(AppConfig)
+    }
+
+    assert listed == expected
 
 
 def test_minimal_config_applies_defaults_and_normalizes(tmp_path: Path) -> None:
