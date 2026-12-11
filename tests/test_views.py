@@ -189,6 +189,21 @@ async def test_movie_request_confirm_view_has_no_season_dropdown() -> None:
     assert view.submit_button.row == 1
     embed = build_media_preview_embed(movie)
     assert embed.fields == []
+    assert embed.footer.text is None
+
+    no_poster_movie = MediaSearchResult(
+        media_type="movie",
+        external_id=27206,
+        title="No Poster Movie",
+        year=2025,
+        overview="Mystery.",
+        poster_url=None,
+        estimated_size_gb=0.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27206, "title": "No Poster Movie"},
+    )
+    assert build_media_preview_embed(no_poster_movie).footer.text == "No poster available"
 
     no_poster_tv = MediaSearchResult(
         media_type="tv",

@@ -161,17 +161,8 @@ def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
 
     if is_http_url(result.poster_url):
         embed.set_image(url=result.poster_url)
-        if result.media_type != "tv":
-            embed.set_footer(
-                text="Select another option below or click Submit to confirm."
-            )
     else:
-        if result.media_type == "tv":
-            embed.set_footer(text="No poster available")
-        else:
-            embed.set_footer(
-                text="No poster available • Select another option below or click Submit to confirm."
-            )
+        embed.set_footer(text="No poster available")
     return embed
 
 
