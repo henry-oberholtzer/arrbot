@@ -254,8 +254,7 @@ class DownloadPoller:
 
                 media_label = "movie" if primary_req.media_type == "movie" else "TV series"
                 message = (
-                    f"Your requested {media_label} **{primary_req.title}** has finished downloading "
-                    f"and is now available!"
+                    f"The {media_label} **{primary_req.title}** has finished downloading!"
                 )
                 request_ids = [r.id for r, _ in group]
                 user_ids = [r.user_id for r, _ in group]

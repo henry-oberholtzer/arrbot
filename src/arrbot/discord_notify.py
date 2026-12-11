@@ -85,7 +85,7 @@ async def _send_channel(
         kwargs: dict[str, Any] = {}
         if embed is not None:
             kwargs["embed"] = embed
-        await channel.send(f"{mentions} {message}", **kwargs)
+        await channel.send(f"{message} {mentions}", **kwargs)
         return True
     except discord.DiscordException as exc:
         log_api_error(
