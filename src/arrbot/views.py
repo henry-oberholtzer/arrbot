@@ -17,7 +17,7 @@ from arrbot.arr_service import (
     format_season_label,
     is_http_url,
 )
-from arrbot.db import MediaRequest
+from arrbot.db import MediaReport, MediaRequest, ReportStatus
 
 
 async def _reject_unauthorized(
@@ -199,6 +199,50 @@ def build_completion_embed(
     embed.set_footer(text="Completed")
     if is_http_url(poster_url):
         embed.set_image(url=poster_url)
+    return embed
+
+
+def build_report_embed(
+    report: MediaReport,
+    *,
+    resolved_by: str | None = None,
+) -> discord.Embed:
+    """Build a Discord embed displaying an open or resolved media issue report."""
+    if report.status == ReportStatus.RESOLVED:
+        color = discord.Color.green()
+        status_label = "Resolved"
+        timestamp = report.resolved_at or report.created_at
+    else:
+        color = discord.Color.orange()
+        status_label = "Open"
+        timestamp = report.created_at
+
+    resolved_timestamp = (
+        timestamp.replace(tzinfo=timezone.utc)
+        if timestamp.tzinfo is None
+        else timestamp.astimezone(timezone.utc)
+    )
+    embed = discord.Embed(
+        title=_truncate(f"Media Report #{report.id} — {status_label}", 256),
+        url=build_external_media_url(report.media_type, report.external_id),
+        color=color,
+        timestamp=resolved_timestamp,
+    )
+    embed.add_field(
+        name="Media",
+        value=_truncate(f"[{report.media_type.upper()}] {report.title}", 1024),
+        inline=True,
+    )
+    embed.add_field(
+        name="Reported By",
+        value=_truncate(f"{report.reporter_name} (<@{report.reporter_id}>)", 1024),
+        inline=True,
+    )
+    embed.add_field(name="Issue", value=_truncate(report.issue, 1024), inline=False)
+    if resolved_by is not None:
+        embed.add_field(name="Resolved By", value=_truncate(resolved_by, 1024), inline=True)
+    if report.resolution_note:
+        embed.add_field(name="Note", value=_truncate(report.resolution_note, 1024), inline=False)
     return embed
 
 

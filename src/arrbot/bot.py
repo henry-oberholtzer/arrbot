@@ -26,11 +26,21 @@ from arrbot.db import (
     ApprovalActionType,
     ApprovalStatus,
     Database,
+    DatabaseError,
+    MediaReport,
     MediaRequest,
     PendingApproval,
+    ReportStatus,
     RequestStatus,
 )
-from arrbot.logger import get_logger, log_api_error, log_media_deletion, log_media_request
+from arrbot.discord_notify import notify_user, resolve_channel, resolve_user
+from arrbot.logger import (
+    get_logger,
+    log_api_error,
+    log_media_deletion,
+    log_media_report,
+    log_media_request,
+)
 from arrbot.permissions import is_admin
 from arrbot.poller import DownloadPoller
 from arrbot.quotas import QuotaService
@@ -41,6 +51,7 @@ from arrbot.views import (
     MediaSelectView,
     RequestConfirmView,
     build_media_preview_embed,
+    build_report_embed,
 )
 
 ApprovalDispatcher = Callable[[PendingApproval], Awaitable[None]]
@@ -349,8 +360,57 @@ class ArrBot(commands.Bot):
                 interaction, target_user=user, all_time=all_time
             )
 
+        report_group = app_commands.Group(
+            name="report",
+            description="Report an issue with a movie or TV series in the library",
+        )
+
+        @report_group.command(
+            name="movie", description="Report an issue with a movie in Radarr"
+        )
+        @app_commands.describe(
+            name="Movie title to search in the library",
+            issue="Description of the issue",
+        )
+        async def report_movie(
+            interaction: discord.Interaction, name: str, issue: str
+        ) -> None:
+            await self.handle_report_command(
+                interaction, media_type="movie", name=name, issue=issue
+            )
+
+        @report_group.command(
+            name="tv", description="Report an issue with a TV series in Sonarr"
+        )
+        @app_commands.describe(
+            name="TV series title to search in the library",
+            issue="Description of the issue",
+        )
+        async def report_tv(
+            interaction: discord.Interaction, name: str, issue: str
+        ) -> None:
+            await self.handle_report_command(
+                interaction, media_type="tv", name=name, issue=issue
+            )
+
+        @app_commands.command(
+            name="resolve", description="Admin: resolve an open media issue report"
+        )
+        @app_commands.describe(
+            report_id="Numeric ID of the report to resolve",
+            note="Optional resolution note to share with the reporter",
+        )
+        async def resolve_command(
+            interaction: discord.Interaction, report_id: int, note: str | None = None
+        ) -> None:
+            await self.handle_resolve_command(
+                interaction, report_id=report_id, note=note
+            )
+
         self.tree.add_command(request_group)
         self.tree.add_command(delete_group)
+        self.tree.add_command(report_group)
+        self.tree.add_command(resolve_command)
         self.tree.add_command(status_command)
         self.tree.add_command(help_command)
         self.tree.add_command(requests_group)
@@ -2041,6 +2101,20 @@ class ArrBot(commands.Bot):
             inline=False,
         )
 
+        report_lines = [
+            "• `/report movie <name> <issue>` — Report an issue with a movie in Radarr",
+            "• `/report tv <name> <issue>` — Report an issue with a TV series in Sonarr",
+        ]
+        if self.config.discord.notification_channel_id is not None:
+            report_lines.append(
+                f"  *(Use `/report` commands in <#{self.config.discord.notification_channel_id}>)*"
+            )
+        embed.add_field(
+            name="Reports",
+            value="\n".join(report_lines),
+            inline=False,
+        )
+
         embed.add_field(
             name="Status & Info",
             value="\n".join(
@@ -2062,9 +2136,295 @@ class ArrBot(commands.Bot):
                         "• `/request sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
                         "• `/request sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
                         "• `/request remove` — Can also cancel other users' incomplete requests",
+                        "• `/resolve <report_id> [note]` — Resolve an open media issue report",
                     ]
                 ),
                 inline=False,
             )
 
         await _send_interaction_message(interaction, embed=embed, ephemeral=True)
+
+    async def handle_report_command(
+        self,
+        interaction: discord.Interaction,
+        *,
+        media_type: str,
+        name: str,
+        issue: str,
+    ) -> None:
+        """Search the Radarr/Sonarr library and submit an issue report to admins."""
+        if not await self._enforce_request_channel(interaction):
+            return
+
+        query = name.strip()
+        if not query:
+            await _send_interaction_message(
+                interaction,
+                "Please provide a non-empty title to report.",
+                ephemeral=True,
+            )
+            return
+
+        cleaned_issue = issue.strip()
+        if not cleaned_issue:
+            await _send_interaction_message(
+                interaction,
+                "Please provide a non-empty description of the issue.",
+                ephemeral=True,
+            )
+            return
+        if len(cleaned_issue) > 1024:
+            await _send_interaction_message(
+                interaction,
+                "Issue description must be 1024 characters or fewer.",
+                ephemeral=True,
+            )
+            return
+
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+
+        library = await self.arr.list_library(media_type)
+        lowered = query.lower()
+        matches = [item for item in library if lowered in item.title.lower()]
+        if not matches:
+            await _send_interaction_message(
+                interaction,
+                f"No {media_type} in your library matches **{query}**.",
+                ephemeral=True,
+            )
+            return
+
+        if len(matches) == 1:
+            await self._submit_report(
+                interaction, item=matches[0], issue=cleaned_issue, from_component=False
+            )
+            return
+
+        view = MediaSelectView(
+            requester_id=interaction.user.id,
+            items=matches,
+            on_select=lambda inter, chosen: self._submit_report(
+                inter,
+                item=chosen,  # type: ignore[arg-type]
+                issue=cleaned_issue,
+                from_component=True,
+            ),
+            placeholder=f"Select a {'movie' if media_type == 'movie' else 'TV series'} to report...",
+        )
+        await _send_interaction_message(
+            interaction,
+            f"Library matches for **{query}** — select one to report:",
+            view=view,
+            ephemeral=True,
+        )
+
+    async def _submit_report(
+        self,
+        interaction: discord.Interaction,
+        *,
+        item: LibraryItem,
+        issue: str,
+        from_component: bool,
+    ) -> None:
+        """Persist a media report, alert admins, and confirm submission to the user."""
+        reporter_name = getattr(interaction.user, "name", None) or str(interaction.user)
+        report = await self.db.create_report(
+            reporter_id=interaction.user.id,
+            reporter_name=reporter_name,
+            media_type=item.media_type,
+            title=item.title,
+            external_id=item.external_id,
+            arr_id=item.arr_id,
+            issue=issue,
+        )
+        log_media_report(
+            report_id=report.id,
+            user_id=interaction.user.id,
+            username=reporter_name,
+            media_type=report.media_type,
+            title=report.title,
+            status=ReportStatus.OPEN.value,
+            external_id=report.external_id,
+            logger=self._log,
+        )
+        await self._dispatch_report_alert(report)
+
+        confirmation = (
+            f"Report **#{report.id}** submitted for **{item.title}**. "
+            "Admins have been notified."
+        )
+        if from_component:
+            await _edit_or_send(interaction, confirmation, view=None)
+        else:
+            await _send_interaction_message(
+                interaction, confirmation, ephemeral=True
+            )
+
+    def _build_admin_mentions(self) -> str:
+        """Build Discord mention string preferring admin roles over individual admin IDs."""
+        role_mentions = " ".join(
+            f"<@&{rid}>" for rid in self.config.discord.admin_role_ids
+        )
+        if role_mentions:
+            return role_mentions
+        return " ".join(f"<@{uid}>" for uid in self.config.discord.admin_user_ids)
+
+    async def _dispatch_report_alert(self, report: MediaReport) -> None:
+        """Send a report alert to alerts_channel_id with DM fallback to admins."""
+        embed = build_report_embed(report)
+        alerts_channel_id = self.config.discord.alerts_channel_id
+        if alerts_channel_id is not None:
+            channel = await resolve_channel(self, alerts_channel_id)
+            if channel is not None:
+                mentions = self._build_admin_mentions()
+                try:
+                    msg = await channel.send(
+                        content=mentions or None,
+                        embed=embed,
+                    )
+                    await self.db.set_report_message(
+                        report.id, message_id=msg.id, channel_id=channel.id
+                    )
+                    return
+                except discord.DiscordException as exc:
+                    log_api_error(
+                        service="discord",
+                        operation="send_report_alert",
+                        error=exc,
+                        context=f"report_id={report.id} channel_id={alerts_channel_id}",
+                    )
+
+        saved_message = False
+        for admin_id in self.config.discord.admin_user_ids:
+            admin_user = await resolve_user(self, admin_id)
+            if admin_user is None:
+                continue
+            try:
+                msg = await admin_user.send(embed=embed)
+                if not saved_message:
+                    await self.db.set_report_message(
+                        report.id,
+                        message_id=msg.id,
+                        channel_id=getattr(msg.channel, "id", admin_id),
+                    )
+                    saved_message = True
+            except discord.DiscordException as exc:
+                log_api_error(
+                    service="discord",
+                    operation="send_report_admin_dm",
+                    error=exc,
+                    user_id=admin_id,
+                    context=f"report_id={report.id}",
+                )
+
+    async def handle_resolve_command(
+        self,
+        interaction: discord.Interaction,
+        *,
+        report_id: int,
+        note: str | None = None,
+    ) -> None:
+        """Admin-only: resolve an open media report, update the alert, and notify the reporter."""
+        if not is_admin(interaction.user, self.config):
+            await _send_interaction_message(
+                interaction,
+                "You do not have permission to resolve reports.",
+                ephemeral=True,
+            )
+            return
+
+        if report_id <= 0:
+            await _send_interaction_message(
+                interaction,
+                "Please provide a valid positive report ID.",
+                ephemeral=True,
+            )
+            return
+
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+
+        existing = await self.db.get_report(report_id)
+        if existing is None:
+            await _send_interaction_message(
+                interaction,
+                f"Report **#{report_id}** was not found.",
+                ephemeral=True,
+            )
+            return
+        if existing.status != ReportStatus.OPEN:
+            await _send_interaction_message(
+                interaction,
+                f"Report **#{report_id}** is already resolved.",
+                ephemeral=True,
+            )
+            return
+
+        try:
+            resolved = await self.db.resolve_report(
+                report_id,
+                resolved_by=interaction.user.id,
+                resolution_note=note,
+            )
+        except DatabaseError:
+            await _send_interaction_message(
+                interaction,
+                f"Report **#{report_id}** is already resolved.",
+                ephemeral=True,
+            )
+            return
+
+        assert resolved is not None
+        resolver_name = getattr(interaction.user, "name", None) or str(interaction.user)
+        log_media_report(
+            report_id=resolved.id,
+            user_id=interaction.user.id,
+            username=resolver_name,
+            media_type=resolved.media_type,
+            title=resolved.title,
+            status=ReportStatus.RESOLVED.value,
+            external_id=resolved.external_id,
+            logger=self._log,
+        )
+
+        if resolved.message_id is not None and resolved.channel_id is not None:
+            alert_channel = await resolve_channel(self, resolved.channel_id)
+            fetch_fn = getattr(alert_channel, "fetch_message", None)
+            if alert_channel is not None and callable(fetch_fn):
+                try:
+                    alert_msg = await fetch_fn(resolved.message_id)
+                    await alert_msg.edit(
+                        embed=build_report_embed(
+                            resolved,
+                            resolved_by=f"{resolver_name} (<@{interaction.user.id}>)",
+                        )
+                    )
+                except discord.DiscordException as exc:
+                    log_api_error(
+                        service="discord",
+                        operation="update_report_alert",
+                        error=exc,
+                        context=f"report_id={resolved.id}",
+                    )
+
+        reporter_msg = (
+            f"Your report **#{resolved.id}** for **{resolved.title}** has been resolved."
+        )
+        if resolved.resolution_note:
+            reporter_msg += f"\nNote: {resolved.resolution_note}"
+        notified = await notify_user(
+            self,
+            self.config,
+            resolved.reporter_id,
+            reporter_msg,
+            prefer_channel=False,
+        )
+
+        note_suffix = f" Note: {resolved.resolution_note}" if resolved.resolution_note else ""
+        delivery_suffix = "" if notified else " (Reporter notification could not be delivered.)"
+        await _send_interaction_message(
+            interaction,
+            f"Resolved report **#{resolved.id}** for **{resolved.title}**.{note_suffix}{delivery_suffix}",
+            ephemeral=True,
+        )

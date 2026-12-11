@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import discord
 
 from arrbot.arr_service import MediaSearchResult, SeasonInfo, SeasonSelection
-from arrbot.views import RequestConfirmView, build_completion_embed, build_media_preview_embed
+from arrbot.db import MediaReport, ReportStatus
+from arrbot.views import (
+    RequestConfirmView,
+    build_completion_embed,
+    build_media_preview_embed,
+    build_report_embed,
+)
 
 
 def _make_interaction(user_id: int) -> SimpleNamespace:
@@ -230,3 +237,60 @@ def test_build_completion_embed_includes_season_label_when_provided() -> None:
         season_label="Season 2",
     )
     assert embed.title == "Severance (2022) — Season 2"
+
+
+def test_build_report_embed_open_and_resolved_states() -> None:
+    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    open_report = MediaReport(
+        id=42,
+        reporter_id=101,
+        reporter_name="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        arr_id=12,
+        issue="Wrong audio track",
+        status=ReportStatus.OPEN,
+        message_id=None,
+        channel_id=None,
+        resolved_by=None,
+        resolution_note=None,
+        resolved_at=None,
+        created_at=created_at,
+    )
+    open_embed = build_report_embed(open_report)
+    assert open_embed.title == "Media Report #42 — Open"
+    assert open_embed.color == discord.Color.orange()
+    assert [(f.name, f.value) for f in open_embed.fields] == [
+        ("Media", "[MOVIE] Inception"),
+        ("Reported By", "alice (<@101>)"),
+        ("Issue", "Wrong audio track"),
+    ]
+
+    resolved_report = MediaReport(
+        id=42,
+        reporter_id=101,
+        reporter_name="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        arr_id=12,
+        issue="Wrong audio track",
+        status=ReportStatus.RESOLVED,
+        message_id=9001,
+        channel_id=8001,
+        resolved_by=999,
+        resolution_note="Swapped release",
+        resolved_at=datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc),
+        created_at=created_at,
+    )
+    resolved_embed = build_report_embed(resolved_report, resolved_by="admin (<@999>)")
+    assert resolved_embed.title == "Media Report #42 — Resolved"
+    assert resolved_embed.color == discord.Color.green()
+    assert [(f.name, f.value) for f in resolved_embed.fields] == [
+        ("Media", "[MOVIE] Inception"),
+        ("Reported By", "alice (<@101>)"),
+        ("Issue", "Wrong audio track"),
+        ("Resolved By", "admin (<@999>)"),
+        ("Note", "Swapped release"),
+    ]
