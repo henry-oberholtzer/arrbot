@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Awaitable, Callable, Sequence
+import inspect
+from typing import Any, Awaitable, Callable, Sequence
 
 import discord
 
-from arrbot.arr_service import LibraryItem, MediaSearchResult
+from arrbot.arr_service import LibraryItem, MediaSearchResult, is_http_url
 from arrbot.db import MediaRequest
 
 
@@ -30,25 +31,117 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1] + "…"
 
 
+def _build_media_select_options(
+    items: Sequence[MediaSearchResult | LibraryItem],
+    *,
+    selected_index: int | None = None,
+) -> list[discord.SelectOption]:
+    """Build up to 25 Discord SelectOption items for search or library results."""
+    options: list[discord.SelectOption] = []
+    for idx, item in enumerate(items[:25]):
+        year_suffix = f" ({item.year})" if item.year else ""
+        label = _truncate(f"{item.title}{year_suffix}", 100)
+        if isinstance(item, MediaSearchResult):
+            if item.in_library:
+                desc: str | None = _truncate(
+                    f"In library • {item.overview}" if item.overview else "In library",
+                    100,
+                )
+            else:
+                desc = _truncate(item.overview, 100) if item.overview else None
+        else:
+            state = "Downloaded" if item.has_file else "Monitored"
+            desc = _truncate(f"{state} • {item.size_on_disk_gb:.1f} GB", 100)
+        options.append(
+            discord.SelectOption(
+                label=label,
+                value=str(idx),
+                description=desc,
+                default=(selected_index is not None and idx == selected_index),
+            )
+        )
+    return options
+
+
+def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
+    """Build an embed displaying a media search result and its poster image."""
+    year_suffix = f" ({result.year})" if result.year else ""
+    title = _truncate(f"{result.title}{year_suffix}", 256)
+    description = _truncate(result.overview, 1000) if result.overview else None
+
+    embed = discord.Embed(
+        title=title,
+        description=description,
+        color=discord.Color.blurple(),
+    )
+    embed.add_field(
+        name="Type",
+        value="Movie" if result.media_type == "movie" else "TV Series",
+        inline=True,
+    )
+    embed.add_field(
+        name="Status",
+        value="In library" if result.in_library else "Available",
+        inline=True,
+    )
+
+    if is_http_url(result.poster_url):
+        embed.set_image(url=result.poster_url)
+        embed.set_footer(text="Select another option below or click Submit to confirm.")
+    else:
+        embed.set_footer(
+            text="No poster available • Select another option below or click Submit to confirm."
+        )
+    return embed
+
+
+def build_completion_embed(
+    *,
+    title: str,
+    media_type: str,
+    request_id: int,
+    year: int | None = None,
+    size_gb: float = 0.0,
+    poster_url: str | None = None,
+) -> discord.Embed:
+    """Build an embed notifying a user that their requested media finished downloading."""
+    year_suffix = f" ({year})" if year else ""
+    embed_title = _truncate(f"{title}{year_suffix}", 256)
+    media_label = "movie" if media_type == "movie" else "TV series"
+
+    embed = discord.Embed(
+        title=embed_title,
+        description=(
+            f"Your requested {media_label} **{title}** has finished downloading "
+            f"and is now available!"
+        ),
+        color=discord.Color.green(),
+    )
+    embed.add_field(
+        name="Type",
+        value="Movie" if media_type == "movie" else "TV Series",
+        inline=True,
+    )
+    embed.add_field(name="Request", value=f"#{request_id}", inline=True)
+    if size_gb > 0:
+        embed.add_field(name="Size", value=f"{size_gb:.1f} GB", inline=True)
+    if is_http_url(poster_url):
+        embed.set_image(url=poster_url)
+    return embed
+
+
 class _MediaOptionSelect(discord.ui.Select["MediaSelectView"]):
     def __init__(
         self,
         items: Sequence[MediaSearchResult | LibraryItem],
         placeholder: str,
     ) -> None:
-        options: list[discord.SelectOption] = []
-        for idx, item in enumerate(items[:25]):
-            year_suffix = f" ({item.year})" if item.year else ""
-            label = _truncate(f"{item.title}{year_suffix}", 100)
-            if isinstance(item, MediaSearchResult):
-                status = "In library" if item.in_library else f"Est. {item.estimated_size_gb:.1f} GB"
-                desc = _truncate(f"{status} • {item.overview}" if item.overview else status, 100)
-            else:
-                state = "Downloaded" if item.has_file else "Monitored"
-                desc = _truncate(f"{state} • {item.size_on_disk_gb:.1f} GB", 100)
-            options.append(discord.SelectOption(label=label, value=str(idx), description=desc))
-
-        super().__init__(placeholder=placeholder, min_values=1, max_values=1, options=options)
+        super().__init__(
+            placeholder=placeholder,
+            min_values=1,
+            max_values=1,
+            options=_build_media_select_options(items),
+        )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view = self.view
@@ -59,6 +152,123 @@ class _MediaOptionSelect(discord.ui.Select["MediaSelectView"]):
         view.disable_all()
         view.stop()
         await view.on_select(interaction, selected)
+
+
+class _RequestOptionSelect(discord.ui.Select["RequestConfirmView"]):
+    def __init__(
+        self,
+        items: Sequence[MediaSearchResult],
+        placeholder: str,
+        *,
+        selected_index: int = 0,
+    ) -> None:
+        super().__init__(
+            placeholder=placeholder,
+            min_values=1,
+            max_values=1,
+            options=_build_media_select_options(items, selected_index=selected_index),
+        )
+
+    def set_selected_index(self, index: int) -> None:
+        for i, option in enumerate(self.options):
+            option.default = i == index
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        assert view is not None
+        if await _reject_unauthorized(interaction, view.requester_id):
+            return
+        view.select_index(int(self.values[0]))
+        embed = build_media_preview_embed(view.selected_item)
+        await interaction.response.edit_message(embed=embed, view=view)
+
+
+class RequestConfirmView(discord.ui.View):
+    """Interactive preview view with poster switching and a Submit confirmation button."""
+
+    def __init__(
+        self,
+        *,
+        requester_id: int,
+        items: Sequence[MediaSearchResult],
+        on_submit: Callable[[discord.Interaction, MediaSearchResult], Awaitable[None]],
+        placeholder: str = "Select another option...",
+        timeout: float = 120.0,
+        dismiss_after: float | None = 10.0,
+    ) -> None:
+        if not items:
+            raise ValueError("items must not be empty.")
+        super().__init__(timeout=timeout)
+        self.requester_id = requester_id
+        self.items = list(items[:25])
+        self.selected_index = 0
+        self.on_submit = on_submit
+        self.dismiss_after = dismiss_after
+        self.message: Any | None = None
+        self.select = _RequestOptionSelect(
+            self.items, placeholder, selected_index=self.selected_index
+        )
+        self.add_item(self.select)
+
+    @property
+    def selected_item(self) -> MediaSearchResult:
+        """Return the currently previewed search result."""
+        return self.items[self.selected_index]
+
+    def select_index(self, index: int) -> MediaSearchResult:
+        """Update the selected search result index and dropdown default marker."""
+        if index < 0 or index >= len(self.items):
+            raise IndexError(f"Selection index {index} out of range.")
+        self.selected_index = index
+        self.select.set_selected_index(index)
+        return self.selected_item
+
+    def disable_all(self) -> None:
+        """Disable all select menus and buttons on this view."""
+        for child in self.children:
+            if isinstance(child, (discord.ui.Select, discord.ui.Button)):
+                child.disabled = True
+
+    @discord.ui.button(label="Submit", style=discord.ButtonStyle.success)
+    async def submit_button(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button[RequestConfirmView],
+    ) -> None:
+        if await _reject_unauthorized(interaction, self.requester_id):
+            return
+        self.disable_all()
+        self.stop()
+        await self.on_submit(interaction, self.selected_item)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel_button(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button[RequestConfirmView],
+    ) -> None:
+        if await _reject_unauthorized(interaction, self.requester_id):
+            return
+        self.disable_all()
+        self.stop()
+        kwargs: dict[str, Any] = {
+            "content": "Request cancelled.",
+            "embed": None,
+            "view": self,
+        }
+        if self.dismiss_after is not None:
+            kwargs["delete_after"] = self.dismiss_after
+        await interaction.response.edit_message(**kwargs)
+
+    async def on_timeout(self) -> None:
+        """Disable controls and remove timed-out ephemeral search prompts."""
+        self.disable_all()
+        delete_fn = getattr(self.message, "delete", None)
+        if inspect.iscoroutinefunction(delete_fn):
+            try:
+                await delete_fn()
+            except discord.DiscordException:
+                pass
 
 
 class MediaSelectView(discord.ui.View):

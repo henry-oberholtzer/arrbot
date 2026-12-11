@@ -7,11 +7,19 @@ from typing import TYPE_CHECKING
 import discord
 from discord.ext import tasks
 
-from arrbot.arr_service import ArrService, ArrServiceError, HistoryItem, LibraryItem, QueueItem
+from arrbot.arr_service import (
+    ArrService,
+    ArrServiceError,
+    HistoryItem,
+    LibraryItem,
+    QueueItem,
+    is_http_url,
+)
 from arrbot.config import AppConfig
 from arrbot.db import Database, MediaRequest, RequestStatus
 from arrbot.discord_notify import notify_user
 from arrbot.logger import get_logger, log_api_error
+from arrbot.views import build_completion_embed
 
 if TYPE_CHECKING:
     from discord.ext import commands
@@ -120,6 +128,27 @@ class DownloadPoller:
                 return True
         return False
 
+    async def _resolve_poster_url(
+        self, req: MediaRequest, lib_item: LibraryItem | None
+    ) -> str | None:
+        """Resolve an http(s) poster URL from the request, library item, or lookup."""
+        if is_http_url(req.poster_url):
+            return req.poster_url
+        if lib_item is not None and is_http_url(lib_item.poster_url):
+            return lib_item.poster_url
+        if not hasattr(self.arr, "search"):
+            return None
+        try:
+            results = await self.arr.search(req.media_type, req.title, limit=10)
+        except ArrServiceError:
+            return None
+        except Exception:
+            return None
+        for res in results:
+            if res.external_id == req.external_id and is_http_url(res.poster_url):
+                return res.poster_url
+        return None
+
     async def poll_once(self) -> int:
         """Inspect active requests against Radarr/Sonarr and notify on completion.
 
@@ -189,11 +218,21 @@ class DownloadPoller:
                     f"Your requested {media_label} **{req.title}** has finished downloading "
                     f"and is now available!"
                 )
+                poster_url = await self._resolve_poster_url(req, lib_item)
+                embed = build_completion_embed(
+                    title=req.title,
+                    media_type=req.media_type,
+                    request_id=req.id,
+                    year=lib_item.year if lib_item is not None else None,
+                    size_gb=updated_size if updated_size is not None else req.size_gb,
+                    poster_url=poster_url,
+                )
                 await notify_user(
                     self.bot,
                     self.config,
                     req.user_id,
                     message,
+                    embed=embed,
                     prefer_channel=True,
                 )
                 self._log.info(

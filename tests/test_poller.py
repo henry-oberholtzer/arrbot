@@ -14,6 +14,7 @@ from arrbot.arr_service import (
     ArrServiceError,
     HistoryItem,
     LibraryItem,
+    MediaSearchResult,
     QueueItem,
 )
 from arrbot.bot import ArrBot
@@ -77,6 +78,7 @@ async def test_poll_once_transitions_approved_to_downloading_then_completed(
             external_id=27205,
             size_gb=0.0,
             status=RequestStatus.APPROVED,
+            poster_url="https://img/inception.jpg",
         )
         # Unrelated pending_approval should never be polled or completed
         pending_req = await db.create_request(
@@ -156,8 +158,13 @@ async def test_poll_once_transitions_approved_to_downloading_then_completed(
         assert completed_2 == 1
         channel.send.assert_awaited_once()
         msg = channel.send.await_args.args[0]
+        embed = channel.send.await_args.kwargs["embed"]
         assert "<@201>" in msg
         assert "Inception" in msg
+        assert isinstance(embed, discord.Embed)
+        assert embed.title == "Inception (2010)"
+        assert embed.image.url == "https://img/inception.jpg"
+        assert "finished downloading" in (embed.description or "")
 
         done_req = await db.get_request(req.id)
         assert done_req is not None
@@ -370,3 +377,130 @@ async def test_bot_on_ready_starts_and_close_stops_poller(tmp_path: Path) -> Non
     finally:
         await bot.close()
         assert bot.poller.is_running() is False
+
+
+async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_missing_poster(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    async with Database(cfg.database.path) as db:
+        # TV series without req.poster_url -> resolves from LibraryItem.poster_url
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=55,
+            size_gb=18.0,
+            status=RequestStatus.DOWNLOADING,
+        )
+        # Movie with neither req.poster_url nor LibraryItem -> falls back to arr.search
+        await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="movie",
+            title="Arrival",
+            external_id=329865,
+            arr_id=66,
+            size_gb=11.0,
+            status=RequestStatus.DOWNLOADING,
+        )
+        # Movie with no poster anywhere -> embed still sent without image
+        await db.create_request(
+            user_id=203,
+            username="carol",
+            media_type="movie",
+            title="Indie Film",
+            external_id=999001,
+            arr_id=77,
+            size_gb=4.0,
+            status=RequestStatus.DOWNLOADING,
+        )
+
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+
+        async def _list_library(media_type: str):
+            if media_type == "tv":
+                return [
+                    LibraryItem(
+                        media_type="tv",
+                        arr_id=55,
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        size_on_disk_gb=18.0,
+                        monitored=True,
+                        has_file=True,
+                        poster_url="https://img/severance.jpg",
+                    )
+                ]
+            return [
+                LibraryItem(
+                    media_type="movie",
+                    arr_id=77,
+                    external_id=999001,
+                    title="Indie Film",
+                    year=2025,
+                    size_on_disk_gb=4.0,
+                    monitored=True,
+                    has_file=True,
+                    poster_url=None,
+                )
+            ]
+
+        async def _get_history(media_type: str, event_type: str | None = None):
+            if media_type == "movie":
+                return [
+                    HistoryItem(
+                        media_type="movie",
+                        history_id=1,
+                        arr_id=66,
+                        title="Arrival",
+                        event_type="downloadFolderImported",
+                        date="2026-12-10T10:00:00Z",
+                    )
+                ]
+            return []
+
+        async def _search(media_type: str, query: str, *, limit: int = 10):
+            if query == "Arrival":
+                return [
+                    MediaSearchResult(
+                        media_type="movie",
+                        external_id=329865,
+                        title="Arrival",
+                        year=2016,
+                        overview="",
+                        poster_url="https://img/arrival.jpg",
+                        estimated_size_gb=11.0,
+                        in_library=True,
+                        arr_id=66,
+                        raw={},
+                    )
+                ]
+            return []
+
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(side_effect=_list_library),
+            get_history=AsyncMock(side_effect=_get_history),
+            search=AsyncMock(side_effect=_search),
+        )
+
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+        completed = await poller.poll_once()
+
+        assert completed == 3
+        assert channel.send.await_count == 3
+
+        sent_by_mention = {
+            call.args[0].split()[0]: call.kwargs["embed"]
+            for call in channel.send.await_args_list
+        }
+        assert sent_by_mention["<@201>"].image.url == "https://img/severance.jpg"
+        assert "TV series" in (sent_by_mention["<@201>"].description or "")
+        assert sent_by_mention["<@202>"].image.url == "https://img/arrival.jpg"
+        assert sent_by_mention["<@203>"].image.url is None
+        assert sent_by_mention["<@203>"].title == "Indie Film (2025)"

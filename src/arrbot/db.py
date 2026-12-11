@@ -83,6 +83,7 @@ class MediaRequest:
     status: RequestStatus
     created_at: datetime
     updated_at: datetime
+    poster_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +132,8 @@ CREATE TABLE IF NOT EXISTS media_requests (
     size_gb REAL NOT NULL DEFAULT 0.0,
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    poster_url TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_requests_user_created
@@ -203,6 +205,7 @@ def _row_to_request(row: aiosqlite.Row) -> MediaRequest:
         status=RequestStatus(row["status"]),
         created_at=_parse_dt(row["created_at"]),
         updated_at=_parse_dt(row["updated_at"]),
+        poster_url=row["poster_url"],
     )
 
 
@@ -262,6 +265,10 @@ class Database:
         conn = await aiosqlite.connect(self._path)
         conn.row_factory = aiosqlite.Row
         await conn.executescript(_SCHEMA_SQL)
+        async with conn.execute("PRAGMA table_info(media_requests)") as cursor:
+            columns = {row["name"] for row in await cursor.fetchall()}
+        if "poster_url" not in columns:
+            await conn.execute("ALTER TABLE media_requests ADD COLUMN poster_url TEXT")
         await conn.commit()
         self._conn = conn
 
@@ -283,6 +290,7 @@ class Database:
         size_gb: float = 0.0,
         status: RequestStatus | str = RequestStatus.PENDING_APPROVAL,
         created_at: datetime | None = None,
+        poster_url: str | None = None,
     ) -> MediaRequest:
         """Insert and return a new media request record."""
         if size_gb < 0:
@@ -296,9 +304,9 @@ class Database:
             """
             INSERT INTO media_requests (
                 user_id, username, media_type, title, external_id,
-                arr_id, size_gb, status, created_at, updated_at
+                arr_id, size_gb, status, created_at, updated_at, poster_url
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
@@ -311,6 +319,7 @@ class Database:
                 resolved_status.value,
                 timestamp,
                 timestamp,
+                poster_url,
             ),
         )
         await conn.commit()

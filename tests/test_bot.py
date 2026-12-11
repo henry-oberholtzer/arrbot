@@ -33,6 +33,8 @@ from arrbot.views import (
     ConfirmRemoveOldestView,
     IncompleteRequestSelectView,
     MediaSelectView,
+    RequestConfirmView,
+    build_media_preview_embed,
 )
 
 
@@ -192,7 +194,7 @@ async def test_setup_hook_syncs_globally_when_no_guild_id(make_bot) -> None:
     bot.tree.sync.assert_awaited_once_with()
 
 
-async def test_request_movies_search_and_direct_submit(make_bot) -> None:
+async def test_request_movie_search_and_direct_submit(make_bot) -> None:
     bot, arr, db, dispatcher = await make_bot(require_for_requests=False)
     search_item = MediaSearchResult(
         media_type="movie",
@@ -200,7 +202,7 @@ async def test_request_movies_search_and_direct_submit(make_bot) -> None:
         title="Inception",
         year=2010,
         overview="Dreams.",
-        poster_url=None,
+        poster_url="https://img/inception.jpg",
         estimated_size_gb=12.0,
         in_library=False,
         arr_id=None,
@@ -225,19 +227,26 @@ async def test_request_movies_search_and_direct_submit(make_bot) -> None:
     arr.search.assert_awaited_once_with("movie", "Inception", limit=10)
     sent_kwargs = inter.followup.send.await_args.kwargs
     view = sent_kwargs["view"]
-    assert isinstance(view, MediaSelectView)
+    embed: discord.Embed = sent_kwargs["embed"]
+    assert isinstance(view, RequestConfirmView)
+    assert embed.title == "Inception (2010)"
+    assert embed.image.url == "https://img/inception.jpg"
 
-    # Unauthorized user clicking select is rejected
+    # Unauthorized user clicking select or submit is rejected
     stranger_inter = _make_interaction(_make_user(999, "stranger"))
     view.select._values = ["0"]
     await view.select.callback(stranger_inter)
     stranger_inter.response.send_message.assert_awaited_once()
     assert "Only the user" in stranger_inter.response.send_message.await_args.args[0]
 
-    # Requester selects option 0
-    select_inter = _make_interaction(user)
-    view.select._values = ["0"]
-    await view.select.callback(select_inter)
+    stranger_submit_inter = _make_interaction(_make_user(999, "stranger"))
+    await view.submit_button.callback(stranger_submit_inter)
+    stranger_submit_inter.response.send_message.assert_awaited_once()
+    assert "Only the user" in stranger_submit_inter.response.send_message.await_args.args[0]
+
+    # Requester clicks Submit to confirm the request
+    submit_inter = _make_interaction(user)
+    await view.submit_button.callback(submit_inter)
 
     arr.add_media.assert_awaited_once_with("movie", search_item, skip_duplicate_check=True)
     dispatcher.assert_not_awaited()
@@ -245,7 +254,12 @@ async def test_request_movies_search_and_direct_submit(make_bot) -> None:
     assert len(reqs) == 1
     assert reqs[0].arr_id == 77
     assert reqs[0].status == RequestStatus.PENDING
-    assert "Requested **Inception**" in select_inter.response.edit_message.await_args.kwargs["content"]
+    assert reqs[0].poster_url == "https://img/inception.jpg"
+    edit_kwargs = submit_inter.response.edit_message.await_args.kwargs
+    assert edit_kwargs["content"] == "Requested **Inception** successfully!"
+    assert edit_kwargs["embed"] is None
+    assert edit_kwargs["view"] is None
+    assert edit_kwargs["delete_after"] == REQUEST_DISMISS_AFTER_SECONDS
 
     # Before downloading begins, /requests me and /status label the request as pending
     me_inter = _make_interaction(user, command_name="requests me")
@@ -259,6 +273,222 @@ async def test_request_movies_search_and_direct_submit(make_bot) -> None:
     assert "`pending`" in "\n".join(f.value for f in status_embed.fields if f.value)
 
 
+async def test_request_switching_options_updates_poster_before_submit(make_bot) -> None:
+    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    first = MediaSearchResult(
+        media_type="movie",
+        external_id=101,
+        title="Dune",
+        year=2021,
+        overview="Part one.",
+        poster_url="https://img/dune2021.jpg",
+        estimated_size_gb=10.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 101, "title": "Dune"},
+    )
+    second = MediaSearchResult(
+        media_type="movie",
+        external_id=102,
+        title="Dune",
+        year=1984,
+        overview="Classic.",
+        poster_url="https://img/dune1984.jpg",
+        estimated_size_gb=8.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 102, "title": "Dune"},
+    )
+    third = MediaSearchResult(
+        media_type="movie",
+        external_id=103,
+        title="Dune Documentary",
+        year=2013,
+        overview="No poster.",
+        poster_url=None,
+        estimated_size_gb=4.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 103, "title": "Dune Documentary"},
+    )
+    arr.search.return_value = [first, second, third]
+    arr.add_media.return_value = LibraryItem(
+        media_type="movie",
+        arr_id=88,
+        external_id=102,
+        title="Dune",
+        year=1984,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+    )
+
+    user = _make_user(201, "alice")
+    inter = _make_interaction(user, command_name="request movie")
+    await bot.handle_request_command(inter, media_type="movie", name="Dune")
+
+    sent_kwargs = inter.followup.send.await_args.kwargs
+    view: RequestConfirmView = sent_kwargs["view"]
+    initial_embed: discord.Embed = sent_kwargs["embed"]
+    assert initial_embed.title == "Dune (2021)"
+    assert initial_embed.image.url == "https://img/dune2021.jpg"
+    assert [opt.default for opt in view.select.options] == [True, False, False]
+
+    # Select third option (no poster) -> poster cleared
+    pick3_inter = _make_interaction(user)
+    view.select._values = ["2"]
+    await view.select.callback(pick3_inter)
+    arr.add_media.assert_not_awaited()
+    pick3_embed: discord.Embed = pick3_inter.response.edit_message.await_args.kwargs["embed"]
+    assert pick3_embed.title == "Dune Documentary (2013)"
+    assert pick3_embed.image.url is None
+    assert [opt.default for opt in view.select.options] == [False, False, True]
+
+    # Select second option -> poster updated to second option's poster
+    pick2_inter = _make_interaction(user)
+    view.select._values = ["1"]
+    await view.select.callback(pick2_inter)
+    arr.add_media.assert_not_awaited()
+    pick2_embed: discord.Embed = pick2_inter.response.edit_message.await_args.kwargs["embed"]
+    assert pick2_embed.title == "Dune (1984)"
+    assert pick2_embed.image.url == "https://img/dune1984.jpg"
+    assert [opt.default for opt in view.select.options] == [False, True, False]
+    assert not view.submit_button.disabled
+
+    # Click Submit -> submits the newly selected second option
+    submit_inter = _make_interaction(user)
+    await view.submit_button.callback(submit_inter)
+    arr.add_media.assert_awaited_once_with("movie", second, skip_duplicate_check=True)
+    reqs = await db.list_requests(user_id=201)
+    assert len(reqs) == 1
+    assert reqs[0].external_id == 102
+
+
+async def test_request_cancel_button_stops_without_submitting(make_bot) -> None:
+    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    search_item = MediaSearchResult(
+        media_type="movie",
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        overview="Dreams.",
+        poster_url="https://img/inception.jpg",
+        estimated_size_gb=12.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27205, "title": "Inception"},
+    )
+    arr.search.return_value = [search_item]
+
+    user = _make_user(201, "alice")
+    inter = _make_interaction(user, command_name="request movie")
+    await bot.handle_request_command(inter, media_type="movie", name="Inception")
+
+    view: RequestConfirmView = inter.followup.send.await_args.kwargs["view"]
+    cancel_inter = _make_interaction(user)
+    await view.cancel_button.callback(cancel_inter)
+
+    arr.add_media.assert_not_awaited()
+    assert await db.list_requests(user_id=201) == []
+    edit_kwargs = cancel_inter.response.edit_message.await_args.kwargs
+    assert "cancelled" in edit_kwargs["content"].lower()
+    assert edit_kwargs["embed"] is None
+    assert view.submit_button.disabled
+    assert view.cancel_button.disabled
+
+
+def test_build_media_preview_embed_ignores_non_http_poster_url() -> None:
+    item = MediaSearchResult(
+        media_type="movie",
+        external_id=1,
+        title="Local Poster",
+        year=None,
+        overview="",
+        poster_url="/MediaCover/1/poster.jpg",
+        estimated_size_gb=0.0,
+        in_library=False,
+        arr_id=None,
+        raw={},
+    )
+    embed = build_media_preview_embed(item)
+    assert embed.title == "Local Poster"
+    assert embed.image.url is None
+    assert [f.name for f in embed.fields] == ["Type", "Status"]
+
+
+async def test_request_ui_omits_estimated_gb_from_options_and_preview_embed() -> None:
+    items = [
+        MediaSearchResult(
+            media_type="movie",
+            external_id=1,
+            title="New Movie",
+            year=2024,
+            overview="A brand new movie.",
+            poster_url=None,
+            estimated_size_gb=0.0,
+            in_library=False,
+            arr_id=None,
+            raw={},
+        ),
+        MediaSearchResult(
+            media_type="movie",
+            external_id=2,
+            title="No Overview",
+            year=2023,
+            overview="",
+            poster_url=None,
+            estimated_size_gb=12.5,
+            in_library=False,
+            arr_id=None,
+            raw={},
+        ),
+        MediaSearchResult(
+            media_type="movie",
+            external_id=3,
+            title="Existing Movie",
+            year=2020,
+            overview="Already added.",
+            poster_url=None,
+            estimated_size_gb=15.0,
+            in_library=True,
+            arr_id=42,
+            raw={},
+        ),
+        MediaSearchResult(
+            media_type="movie",
+            external_id=4,
+            title="Existing No Overview",
+            year=2019,
+            overview="",
+            poster_url=None,
+            estimated_size_gb=0.0,
+            in_library=True,
+            arr_id=43,
+            raw={},
+        ),
+    ]
+
+    async def _noop(interaction: discord.Interaction, item: MediaSearchResult) -> None:
+        return None
+
+    view = RequestConfirmView(requester_id=1, items=items, on_submit=_noop)
+    descriptions = [opt.description for opt in view.select.options]
+    assert descriptions == [
+        "A brand new movie.",
+        None,
+        "In library • Already added.",
+        "In library",
+    ]
+    for desc in descriptions:
+        if desc is not None:
+            assert "GB" not in desc
+            assert "Est." not in desc
+
+    for item in items:
+        embed = build_media_preview_embed(item)
+        assert [f.name for f in embed.fields] == ["Type", "Status"]
+
+
 async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
     bot, arr, db, dispatcher = await make_bot(require_for_requests=True)
     search_item = MediaSearchResult(
@@ -267,7 +497,7 @@ async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
         title="Severance",
         year=2022,
         overview="Office.",
-        poster_url=None,
+        poster_url="https://img/sev.jpg",
         estimated_size_gb=15.0,
         in_library=False,
         arr_id=None,
@@ -279,10 +509,11 @@ async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
     inter = _make_interaction(user)
     await bot.handle_request_command(inter, media_type="tv", name="Severance")
 
-    view: MediaSelectView = inter.followup.send.await_args.kwargs["view"]
-    select_inter = _make_interaction(user)
-    view.select._values = ["0"]
-    await view.select.callback(select_inter)
+    view: RequestConfirmView = inter.followup.send.await_args.kwargs["view"]
+    embed: discord.Embed = inter.followup.send.await_args.kwargs["embed"]
+    assert embed.image.url == "https://img/sev.jpg"
+    submit_inter = _make_interaction(user)
+    await view.submit_button.callback(submit_inter)
 
     arr.add_media.assert_not_awaited()
     dispatcher.assert_awaited_once()
@@ -291,7 +522,7 @@ async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
     assert pending[0].title == "Severance"
     reqs = await db.list_requests(user_id=201)
     assert reqs[0].status == RequestStatus.PENDING_APPROVAL
-    assert "admin approval" in select_inter.response.edit_message.await_args.kwargs["content"]
+    assert "admin approval" in submit_inter.response.edit_message.await_args.kwargs["content"]
 
 
 async def test_request_rejects_duplicate_and_quota_exceeded(make_bot) -> None:
@@ -866,3 +1097,69 @@ async def test_request_commands_restricted_to_notification_channel(make_bot) -> 
     await bot.handle_request_command(ok_inter, media_type="tv", name="Severance")
     arr.search.assert_awaited_once_with("tv", "Severance", limit=10)
     followup_msg.delete.assert_awaited_once_with(delay=REQUEST_DISMISS_AFTER_SECONDS)
+
+
+async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(make_bot) -> None:
+    bot, arr, db, _ = await make_bot()
+    search_item = MediaSearchResult(
+        media_type="movie",
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        overview="Dreams.",
+        poster_url="https://img/inception.jpg",
+        estimated_size_gb=12.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27205, "title": "Inception"},
+    )
+    arr.search.return_value = [search_item]
+
+    user = _make_user(201, "alice")
+    req_inter = _make_interaction(user, command_name="request movie")
+    prompt_msg = SimpleNamespace(delete=AsyncMock())
+    req_inter.followup.send = AsyncMock(return_value=prompt_msg)
+    await bot.handle_request_command(req_inter, media_type="movie", name="Inception")
+
+    view: RequestConfirmView = req_inter.followup.send.await_args.kwargs["view"]
+    assert view.message is prompt_msg
+    prompt_msg.delete.assert_not_awaited()
+
+    # View timeout cleans up unanswered search prompt
+    await view.on_timeout()
+    prompt_msg.delete.assert_awaited_once()
+
+    # Cancel button also sets delete_after=10s
+    cancel_inter = _make_interaction(user)
+    await view.cancel_button.callback(cancel_inter)
+    assert cancel_inter.response.edit_message.await_args.kwargs["delete_after"] == REQUEST_DISMISS_AFTER_SECONDS
+
+    # Stats commands (/status, /requests me, /requests users) must remain manual-dismiss
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        status=RequestStatus.COMPLETED,
+    )
+    status_inter = _make_interaction(user, command_name="status")
+    status_msg = SimpleNamespace(delete=AsyncMock())
+    status_inter.followup.send = AsyncMock(return_value=status_msg)
+    await bot.handle_status_command(status_inter)
+    assert "delete_after" not in status_inter.followup.send.await_args.kwargs
+    status_msg.delete.assert_not_awaited()
+
+    me_inter = _make_interaction(user, command_name="requests me")
+    me_msg = SimpleNamespace(delete=AsyncMock())
+    me_inter.followup.send = AsyncMock(return_value=me_msg)
+    await bot.handle_my_requests_command(me_inter)
+    assert "delete_after" not in me_inter.followup.send.await_args.kwargs
+    me_msg.delete.assert_not_awaited()
+
+    admin_inter = _make_interaction(_make_user(100, "admin_bob"), command_name="requests users")
+    admin_msg = SimpleNamespace(delete=AsyncMock())
+    admin_inter.followup.send = AsyncMock(return_value=admin_msg)
+    await bot.handle_admin_user_requests_command(admin_inter)
+    assert "delete_after" not in admin_inter.followup.send.await_args.kwargs
+    admin_msg.delete.assert_not_awaited()

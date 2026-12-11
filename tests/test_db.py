@@ -424,3 +424,55 @@ async def test_get_oldest_counted_request(db: Database) -> None:
 
     with pytest.raises(ValueError, match="window_days"):
         await db.get_oldest_counted_request(10, window_days=-2)
+
+
+async def test_poster_url_persistence_and_legacy_schema_migration(tmp_path: Path) -> None:
+    import aiosqlite
+
+    legacy_db_path = tmp_path / "legacy.db"
+    async with aiosqlite.connect(legacy_db_path) as conn:
+        await conn.executescript(
+            """
+            CREATE TABLE media_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                username TEXT NOT NULL,
+                media_type TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
+                title TEXT NOT NULL,
+                external_id INTEGER NOT NULL,
+                arr_id INTEGER,
+                size_gb REAL NOT NULL DEFAULT 0.0,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO media_requests (
+                user_id, username, media_type, title, external_id,
+                arr_id, size_gb, status, created_at, updated_at
+            ) VALUES (
+                1, 'alice', 'movie', 'Legacy Movie', 999,
+                5, 8.0, 'downloading', '2026-12-01T12:00:00.000000Z', '2026-12-01T12:00:00.000000Z'
+            );
+            """
+        )
+        await conn.commit()
+
+    async with Database(legacy_db_path) as migrated_db:
+        legacy_req = await migrated_db.get_request(1)
+        assert legacy_req is not None
+        assert legacy_req.title == "Legacy Movie"
+        assert legacy_req.poster_url is None
+
+        created = await migrated_db.create_request(
+            user_id=2,
+            username="bob",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            status=RequestStatus.PENDING,
+            poster_url="https://img/inception.jpg",
+        )
+        assert created.poster_url == "https://img/inception.jpg"
+        fetched = await migrated_db.get_request(created.id)
+        assert fetched is not None
+        assert fetched.poster_url == "https://img/inception.jpg"

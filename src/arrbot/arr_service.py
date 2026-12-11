@@ -60,6 +60,7 @@ class LibraryItem:
     size_on_disk_gb: float
     monitored: bool
     has_file: bool
+    poster_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,18 +131,31 @@ def _bytes_to_gb(num_bytes: Any) -> float:
     return round(float(num_bytes) / _BYTES_PER_GB, 2)
 
 
+def is_http_url(value: Any) -> bool:
+    """Return True if value is a non-empty http:// or https:// URL string."""
+    return isinstance(value, str) and value.startswith(("http://", "https://"))
+
+
 def _extract_poster_url(item: dict[str, Any]) -> str | None:
     remote_poster = item.get("remotePoster")
-    if isinstance(remote_poster, str) and remote_poster:
+    if is_http_url(remote_poster):
         return remote_poster
+
+    fallback: str | None = (
+        remote_poster if isinstance(remote_poster, str) and remote_poster else None
+    )
     images = item.get("images")
     if isinstance(images, list):
         for img in images:
-            if isinstance(img, dict) and img.get("coverType") == "poster":
-                url = img.get("remoteUrl") or img.get("url")
-                if isinstance(url, str) and url:
+            if not isinstance(img, dict) or img.get("coverType") != "poster":
+                continue
+            for key in ("remoteUrl", "url"):
+                url = img.get(key)
+                if is_http_url(url):
                     return url
-    return None
+                if fallback is None and isinstance(url, str) and url:
+                    fallback = url
+    return fallback
 
 
 def _extract_external_id(media_type: str, item: dict[str, Any]) -> int:
@@ -203,6 +217,7 @@ def _normalize_library_item(media_type: str, raw: dict[str, Any]) -> LibraryItem
         size_on_disk_gb=_bytes_to_gb(_extract_size_bytes(media_type, raw)),
         monitored=bool(raw.get("monitored", False)),
         has_file=_extract_has_file(media_type, raw),
+        poster_url=_extract_poster_url(raw),
     )
 
 

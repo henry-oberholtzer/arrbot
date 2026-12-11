@@ -485,3 +485,45 @@ async def test_api_errors_wrap_and_log(caplog: pytest.LogCaptureFixture) -> None
     assert len(caplog.records) == 2
     assert "service='radarr'" in caplog.records[0].getMessage()
     assert "service='sonarr'" in caplog.records[1].getMessage()
+
+
+async def test_library_item_extracts_poster_url_preferring_http_remote_url() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    radarr.movie.get.return_value = [
+        {
+            "id": 10,
+            "tmdbId": 27205,
+            "title": "Inception",
+            "year": 2010,
+            "monitored": True,
+            "hasFile": True,
+            "sizeOnDisk": 12 * 1024**3,
+            "images": [
+                {"coverType": "fanart", "remoteUrl": "https://img/fanart.jpg"},
+                {
+                    "coverType": "poster",
+                    "url": "/MediaCover/10/poster.jpg",
+                    "remoteUrl": "https://img/inception-poster.jpg",
+                },
+            ],
+        }
+    ]
+    sonarr.series.get.return_value = [
+        {
+            "id": 20,
+            "tvdbId": 371980,
+            "title": "Severance",
+            "year": 2022,
+            "monitored": True,
+            "statistics": {"sizeOnDisk": 10 * 1024**3, "episodeFileCount": 9},
+            "images": [{"coverType": "poster", "remoteUrl": "https://img/sev-poster.jpg"}],
+        }
+    ]
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+    movies = await service.list_library("movie")
+    shows = await service.list_library("tv")
+
+    assert movies[0].poster_url == "https://img/inception-poster.jpg"
+    assert shows[0].poster_url == "https://img/sev-poster.jpg"

@@ -31,6 +31,8 @@ from arrbot.views import (
     ConfirmRemoveOldestView,
     IncompleteRequestSelectView,
     MediaSelectView,
+    RequestConfirmView,
+    build_media_preview_embed,
 )
 
 ApprovalDispatcher = Callable[[PendingApproval], Awaitable[None]]
@@ -109,12 +111,15 @@ async def _edit_or_send(
     interaction: discord.Interaction,
     content: str,
     *,
+    embed: Any = discord.utils.MISSING,
     view: discord.ui.View | None = None,
     delete_after: float | None = None,
 ) -> None:
     """Update the interactive message when responding to a component callback."""
     if not interaction.response.is_done():
         kwargs: dict[str, Any] = {"content": content, "view": view}
+        if embed is not discord.utils.MISSING:
+            kwargs["embed"] = embed
         if delete_after is not None:
             kwargs["delete_after"] = delete_after
         await interaction.response.edit_message(**kwargs)
@@ -444,20 +449,25 @@ class ArrBot(commands.Bot):
             )
             return
 
-        view = MediaSelectView(
+        view = RequestConfirmView(
             requester_id=interaction.user.id,
             items=results,
-            on_select=lambda inter, chosen: self._on_request_selected(
-                inter, media_type=media_type, result=chosen  # type: ignore[arg-type]
+            on_submit=lambda inter, chosen: self._on_request_selected(
+                inter, media_type=media_type, result=chosen
             ),
-            placeholder=f"Select a {'movie' if media_type == 'movie' else 'TV series'} to request...",
+            placeholder=f"Other {'movie' if media_type == 'movie' else 'TV series'} options...",
+            dismiss_after=REQUEST_DISMISS_AFTER_SECONDS,
         )
-        await _send_interaction_message(
+        embed = build_media_preview_embed(view.selected_item)
+        sent = await _send_interaction_message(
             interaction,
-            f"Search results for **{query}** — pick a title below:",
+            f"Search results for **{query}** — review the selection or pick another option, then click **Submit**:",
+            embed=embed,
             view=view,
             ephemeral=True,
         )
+        if inspect.iscoroutinefunction(getattr(sent, "delete", None)):
+            view.message = sent
 
     async def _on_request_selected(
         self,
@@ -472,14 +482,18 @@ class ArrBot(commands.Bot):
             await _edit_or_send(
                 interaction,
                 f"**{result.title}** is already in the library.",
+                embed=None,
                 view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
         if dup.queue_item is not None:
             await _edit_or_send(
                 interaction,
                 f"**{result.title}** is already downloading in the queue.",
+                embed=None,
                 view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
@@ -490,7 +504,9 @@ class ArrBot(commands.Bot):
             await _edit_or_send(
                 interaction,
                 f"**{result.title}** already has an active request (status: `{active_req.status.value}`).",
+                embed=None,
                 view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
@@ -522,6 +538,7 @@ class ArrBot(commands.Bot):
                             f"**[{oldest.media_type.upper()}] {oldest.title}** "
                             f"(status: `{oldest.status.value}`, requested {oldest.created_at.strftime('%Y-%m-%d')})?"
                         ),
+                        embed=None,
                         view=confirm_view,
                     )
                     return
@@ -529,14 +546,22 @@ class ArrBot(commands.Bot):
             await _edit_or_send(
                 interaction,
                 decision.reason or "Request quota exceeded.",
+                embed=None,
                 view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
         msg = await self._submit_or_queue_request(
             interaction, media_type=media_type, result=result
         )
-        await _edit_or_send(interaction, msg, view=None)
+        await _edit_or_send(
+            interaction,
+            msg,
+            embed=None,
+            view=None,
+            delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+        )
 
     async def _submit_or_queue_request(
         self,
@@ -559,6 +584,7 @@ class ArrBot(commands.Bot):
                 external_id=result.external_id,
                 size_gb=result.estimated_size_gb,
                 status=RequestStatus.PENDING_APPROVAL,
+                poster_url=result.poster_url,
             )
             approval = await self.db.create_approval(
                 action_type=ApprovalActionType.REQUEST,
@@ -592,6 +618,7 @@ class ArrBot(commands.Bot):
             arr_id=added.arr_id,
             size_gb=result.estimated_size_gb,
             status=RequestStatus.PENDING,
+            poster_url=result.poster_url,
         )
         log_media_request(
             user_id=interaction.user.id,
@@ -601,10 +628,7 @@ class ArrBot(commands.Bot):
             external_id=result.external_id,
             status="submitted",
         )
-        return (
-            f"Requested **{added.title}** and sent it to "
-            f"{'Radarr' if media_type == 'movie' else 'Sonarr'} (Request #{req.id})."
-        )
+        return f"Requested **{added.title}** successfully!"
 
     async def _cancel_pending_approvals_for_request(
         self, request_id: int, *, cancelled_by: int
@@ -754,6 +778,7 @@ class ArrBot(commands.Bot):
                 interaction,
                 "That request has already been removed or released.",
                 view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
@@ -767,13 +792,19 @@ class ArrBot(commands.Bot):
                 interaction,
                 f"{removal_note}\nHowever, your new request could not be submitted: {decision.reason}",
                 view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
         submit_msg = await self._submit_or_queue_request(
             interaction, media_type=media_type, result=new_result
         )
-        await _edit_or_send(interaction, f"{removal_note}\n{submit_msg}", view=None)
+        await _edit_or_send(
+            interaction,
+            f"{removal_note}\n{submit_msg}",
+            view=None,
+            delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+        )
 
     async def handle_delete_command(
         self, interaction: discord.Interaction, *, media_type: str, name: str
@@ -974,6 +1005,7 @@ class ArrBot(commands.Bot):
                 interaction,
                 "No incomplete or pending requests found to remove.",
                 ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
@@ -998,6 +1030,7 @@ class ArrBot(commands.Bot):
                 interaction,
                 "You can only remove your own incomplete requests.",
                 view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
@@ -1029,6 +1062,7 @@ class ArrBot(commands.Bot):
             interaction,
             f"Removed incomplete request **#{request.id} ({request.title})**.",
             view=None,
+            delete_after=REQUEST_DISMISS_AFTER_SECONDS,
         )
 
     def _format_quota_footer(
