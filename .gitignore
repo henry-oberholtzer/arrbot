@@ -16,6 +16,7 @@ build/
 .coverage.*
 
 # Local secrets, config, logs, and database files
+config/
 config.toml
 *.db
 *.sqlite
