@@ -83,7 +83,9 @@ def _make_mock_sonarr() -> SimpleNamespace:
         ("http://localhost:7878", ("localhost", 7878, False, "")),
         ("https://radarr.example.com", ("radarr.example.com", 443, True, "")),
         ("http://media.local", ("media.local", 80, False, "")),
-        ("https://example.com/sonarr/", ("example.com", 443, True, "sonarr")),
+        ("https://example.com/radarr", ("example.com", 443, True, "/radarr")),
+        ("https://example.com/sonarr/", ("example.com", 443, True, "/sonarr")),
+        ("http://media.local:8989/apps/radarr/", ("media.local", 8989, False, "/apps/radarr")),
     ],
 )
 def test_parse_arr_url(url: str, expected: tuple[str, int, bool, str]) -> None:
@@ -93,6 +95,39 @@ def test_parse_arr_url(url: str, expected: tuple[str, int, bool, str]) -> None:
 def test_parse_arr_url_rejects_invalid() -> None:
     with pytest.raises(ValueError, match="Invalid \\*arr URL"):
         parse_arr_url("ftp://bad-host")
+
+
+async def test_arr_service_builds_clients_for_subfolder_urls() -> None:
+    cfg = parse_config(
+        {
+            "discord": {"token": "token"},
+            "radarr": {
+                "url": "https://example.com/radarr/",
+                "api_key": "r-key",
+                "root_folder": "/movies",
+            },
+            "sonarr": {
+                "url": "https://example.com/apps/sonarr",
+                "api_key": "s-key",
+                "root_folder": "/tv",
+            },
+        }
+    )
+
+    async with ArrService(cfg) as service:
+        assert str(service._radarr.http_utils.base_url) == "https://example.com/radarr"
+        assert (
+            str(service._radarr.http_utils.base_url.joinpath("api", "v3", "movie"))
+            == "https://example.com/radarr/api/v3/movie"
+        )
+        assert (
+            str(service._sonarr.http_utils.base_url)
+            == "https://example.com/apps/sonarr"
+        )
+        assert (
+            str(service._sonarr.http_utils.base_url.joinpath("api", "v3", "series"))
+            == "https://example.com/apps/sonarr/api/v3/series"
+        )
 
 
 async def test_search_normalizes_movies_and_tv_series() -> None:

@@ -119,7 +119,8 @@ def parse_arr_url(url: str) -> tuple[str, int, bool, str]:
         raise ValueError(f"Invalid *arr URL: {url!r}")
     tls = parsed.scheme == "https"
     port = parsed.port if parsed.port is not None else (443 if tls else 80)
-    base_path = parsed.path.strip("/")
+    stripped_path = parsed.path.strip("/")
+    base_path = f"/{stripped_path}" if stripped_path else ""
     return parsed.hostname, port, tls, base_path
 
 
