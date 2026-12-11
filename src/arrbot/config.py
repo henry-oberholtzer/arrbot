@@ -82,6 +82,7 @@ class DiscordConfig:
     application_id: int
     guild_id: int | None = None
     notification_channel_id: int | None = None
+    alerts_channel_id: int | None = None
     admin_user_ids: tuple[int, ...] = ()
     admin_role_ids: tuple[int, ...] = ()
 
@@ -265,6 +266,9 @@ def _parse_discord(table: dict[str, Any]) -> DiscordConfig:
         guild_id=_optional_positive_int(table, "discord", "guild_id"),
         notification_channel_id=_optional_positive_int(
             table, "discord", "notification_channel_id"
+        ),
+        alerts_channel_id=_optional_positive_int(
+            table, "discord", "alerts_channel_id"
         ),
         admin_user_ids=_validate_id_list(table, "discord", "admin_user_ids"),
         admin_role_ids=_validate_id_list(table, "discord", "admin_role_ids"),

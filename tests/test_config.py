@@ -517,3 +517,21 @@ def test_arrbot_config_dir_and_example_override_and_relative_log_file(
         config_dir=config_dir,
     )
     assert cfg_abs.logging.file == abs_log
+
+
+def test_discord_alerts_channel_id_optional_and_validated(tmp_path: Path) -> None:
+    base = {
+        "discord": {
+            "token": "t",
+            "application_id": 123,
+            "alerts_channel_id": 55555,
+        },
+        "radarr": {"url": "http://radarr:7878", "api_key": "rk", "root_folder": "/movies"},
+        "sonarr": {"url": "http://sonarr:8989", "api_key": "sk", "root_folder": "/tv"},
+    }
+    cfg = parse_config(base, config_dir=tmp_path)
+    assert cfg.discord.alerts_channel_id == 55555
+
+    base["discord"]["alerts_channel_id"] = -1
+    with pytest.raises(ConfigError, match="discord\\.alerts_channel_id"):
+        parse_config(base, config_dir=tmp_path)

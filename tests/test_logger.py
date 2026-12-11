@@ -15,6 +15,7 @@ from arrbot.logger import (
     log_api_error,
     log_approval_decision,
     log_media_deletion,
+    log_media_report,
     log_media_request,
     setup_logging,
 )
@@ -191,3 +192,26 @@ def test_log_api_error_emits_error_record_and_traceback(
     stream_text = buf.getvalue()
     assert TIMESTAMP_LINE_RE.match(stream_text.splitlines()[0])
     assert "RuntimeError: radarr timeout" in stream_text
+
+
+def test_log_media_report_emits_structured_audit_entry(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    buf = io.StringIO()
+    setup_logging(LoggingConfig(level="INFO"), stream=buf)
+    with caplog.at_level(logging.INFO, logger="arrbot"):
+        log_media_report(
+            report_id=4,
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            status="open",
+            external_id=371980,
+        )
+    assert len(caplog.records) == 1
+    msg = caplog.records[0].getMessage()
+    assert "media_report" in msg
+    assert "report_id=4" in msg
+    assert "title='Severance'" in msg
+    assert "status='open'" in msg

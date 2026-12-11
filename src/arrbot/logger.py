@@ -164,6 +164,33 @@ def log_approval_decision(
     target.info("approval_decision %s", details)
 
 
+def log_media_report(
+    *,
+    report_id: int | str,
+    user_id: int,
+    username: str,
+    media_type: str,
+    title: str,
+    status: str = "open",
+    external_id: int | str | None = None,
+    logger: logging.Logger | None = None,
+) -> None:
+    """Log a media issue report or resolution event."""
+    target = logger or get_logger("audit")
+    details = _format_fields(
+        {
+            "report_id": report_id,
+            "user_id": user_id,
+            "username": username,
+            "media_type": media_type,
+            "title": title,
+            "external_id": external_id,
+            "status": status,
+        }
+    )
+    target.info("media_report %s", details)
+
+
 def log_api_error(
     *,
     service: str,
