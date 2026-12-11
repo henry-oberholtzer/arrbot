@@ -6,7 +6,13 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 
-from arrbot.arr_service import ArrService, ArrServiceError, DuplicateMediaError
+from arrbot.arr_service import (
+    ArrService,
+    ArrServiceError,
+    DuplicateMediaError,
+    SeasonSelection,
+    format_season_label,
+)
 from arrbot.config import AppConfig
 from arrbot.db import (
     ApprovalActionType,
@@ -51,6 +57,9 @@ def build_approval_embed(
     )
     embed.add_field(name="Title", value=approval.title, inline=True)
     embed.add_field(name="Type", value=approval.media_type.upper(), inline=True)
+    season_label = format_season_label(approval.season_mode, approval.season_number)
+    if season_label is not None:
+        embed.add_field(name="Season", value=season_label, inline=True)
     embed.add_field(
         name="Requester",
         value=f"{approval.requester_name} (<@{approval.requester_id}>)",
@@ -210,16 +219,84 @@ class ApprovalWorkflow:
         id_key = "tmdbId" if approval.media_type == "movie" else "tvdbId"
         return {id_key: approval.external_id, "title": approval.title}
 
+    @staticmethod
+    def _approval_season(approval: PendingApproval) -> SeasonSelection | None:
+        if approval.media_type != "tv":
+            return None
+        if approval.season_mode == "future":
+            return SeasonSelection(future_seasons=True)
+        if approval.season_mode == "season" or approval.season_number is not None:
+            if approval.season_number is not None:
+                return SeasonSelection(season_number=approval.season_number)
+        return None
+
     async def _execute_approved_action(
         self, approval: PendingApproval
     ) -> tuple[bool, str]:
         """Run the approved Radarr/Sonarr operation and update request tracking."""
         if approval.action_type == ApprovalActionType.REQUEST:
             service_name = "Radarr" if approval.media_type == "movie" else "Sonarr"
-            dup = await self.arr.check_duplicate(
-                approval.media_type, approval.external_id
+            season = self._approval_season(approval)
+            dup = (
+                await self.arr.check_duplicate(
+                    approval.media_type, approval.external_id, season=season
+                )
+                if season is not None
+                else await self.arr.check_duplicate(
+                    approval.media_type, approval.external_id
+                )
+            )
+            title_with_season = (
+                f"{approval.title} ({season.label})" if season is not None else approval.title
             )
             if dup.library_item is not None:
+                if season is not None:
+                    season_completed = False
+                    if not season.future_seasons and season.season_number is not None:
+                        s_info = dup.library_item.get_season(season.season_number)
+                        season_completed = s_info is not None and s_info.is_completed
+                    if season_completed:
+                        if approval.request_id is not None:
+                            await self.db.update_request_status(
+                                approval.request_id,
+                                RequestStatus.COMPLETED,
+                                arr_id=dup.library_item.arr_id,
+                            )
+                        return True, f"**{dup.library_item.title} ({season.label})** is already available in the library."
+
+                    if dup.queue_item is not None:
+                        if approval.request_id is not None:
+                            await self.db.update_request_status(
+                                approval.request_id,
+                                RequestStatus.DOWNLOADING,
+                                arr_id=dup.library_item.arr_id,
+                            )
+                        return (
+                            True,
+                            f"Linked **{dup.library_item.title} ({season.label})** to active download on {service_name}.",
+                        )
+
+                    try:
+                        await self.arr.request_series_season(
+                            dup.library_item.arr_id, season
+                        )
+                    except ArrServiceError as exc:
+                        if approval.request_id is not None:
+                            await self.db.update_request_status(
+                                approval.request_id, RequestStatus.FAILED
+                            )
+                        return False, f"Failed to request season on {exc.service}: {exc}"
+                    if approval.request_id is not None:
+                        await self.db.update_request_status(
+                            approval.request_id,
+                            RequestStatus.PENDING,
+                            arr_id=dup.library_item.arr_id,
+                        )
+                    return (
+                        True,
+                        f"Requested **{dup.library_item.title} ({season.label})** on {service_name}.",
+                    )
+
                 if dup.library_item.has_file:
                     if approval.request_id is not None:
                         await self.db.update_request_status(
@@ -271,12 +348,18 @@ class ApprovalWorkflow:
                     )
                 return (
                     True,
-                    f"Linked **{approval.title}** to active download on {service_name}.",
+                    f"Linked **{title_with_season}** to active download on {service_name}.",
                 )
 
             payload = await self._find_lookup_payload(approval)
             try:
-                added = await self.arr.add_media(approval.media_type, payload)
+                added = (
+                    await self.arr.add_media(
+                        approval.media_type, payload, season=season
+                    )
+                    if season is not None
+                    else await self.arr.add_media(approval.media_type, payload)
+                )
             except DuplicateMediaError as exc:
                 if approval.request_id is not None:
                     await self.db.update_request_status(
@@ -296,7 +379,7 @@ class ApprovalWorkflow:
                     RequestStatus.PENDING,
                     arr_id=added.arr_id,
                 )
-            return True, f"Submitted **{added.title}** to {service_name}."
+            return True, f"Submitted **{added.title}**{f' ({season.label})' if season else ''} to {service_name}."
 
         # ApprovalActionType.DELETE
         arr_id = approval.arr_id

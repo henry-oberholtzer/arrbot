@@ -10,12 +10,14 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from arrbot.approvals import ApprovalView, ApprovalWorkflow
+from arrbot.approvals import ApprovalView, ApprovalWorkflow, build_approval_embed
 from arrbot.arr_service import (
     ArrServiceError,
     DuplicateCheckResult,
     LibraryItem,
     MediaSearchResult,
+    SeasonInfo,
+    SeasonSelection,
 )
 from arrbot.bot import ArrBot
 from arrbot.config import parse_config
@@ -94,6 +96,7 @@ def _make_mock_arr() -> SimpleNamespace:
         search=AsyncMock(return_value=[]),
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
+        request_series_season=AsyncMock(),
         search_existing=AsyncMock(),
         find_in_library=AsyncMock(return_value=None),
         delete_media=AsyncMock(),
@@ -695,5 +698,117 @@ async def test_approve_delete_marks_all_user_requests_deleted(tmp_path: Path) ->
         arr.delete_media.assert_awaited_once_with("movie", 77, delete_files=True)
         assert (await db.get_request(req1.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
         assert (await db.get_request(req2.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+    finally:
+        await db.close()
+
+
+async def test_approve_tv_season_request_on_existing_and_new_series(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    db = Database(cfg.database.path)
+    await db.initialize()
+    try:
+        arr = _make_mock_arr()
+        # Season 1 is downloaded, Season 2 is unmonitored -> approving Season 2 calls request_series_season
+        arr.check_duplicate.return_value = DuplicateCheckResult(
+            library_item=LibraryItem(
+                media_type="tv",
+                arr_id=88,
+                external_id=371980,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=12.0,
+                monitored=True,
+                has_file=True,
+                seasons=(
+                    SeasonInfo(1, True, 9, 9, 9, 12.0),
+                    SeasonInfo(2, False, 10, 0, 10, 0.0),
+                ),
+            )
+        )
+        requester = _make_user(201, "alice")
+        bot = SimpleNamespace(
+            add_view=MagicMock(),
+            get_user=MagicMock(return_value=requester),
+            fetch_user=AsyncMock(return_value=requester),
+            get_channel=MagicMock(return_value=None),
+        )
+        workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            status=RequestStatus.PENDING_APPROVAL,
+            season_mode="season",
+            season_number=2,
+        )
+        approval = await db.create_approval(
+            action_type=ApprovalActionType.REQUEST,
+            requester_id=201,
+            requester_name="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            request_id=req.id,
+            season_mode="season",
+            season_number=2,
+        )
+        embed = build_approval_embed(approval)
+        assert any(f.name == "Season" and f.value == "Season 2" for f in embed.fields)
+
+        view = ApprovalView(approval_id=approval.id, workflow=workflow)
+        await view.approve_button.callback(_make_interaction(_make_user(100, "admin")))
+
+        arr.request_series_season.assert_awaited_once_with(
+            88, SeasonSelection(season_number=2)
+        )
+        arr.add_media.assert_not_awaited()
+        updated = await db.get_request(req.id)
+        assert updated is not None
+        assert updated.status == RequestStatus.PENDING
+        assert updated.arr_id == 88
+
+        # Future Seasons approval on a new series passes season=SeasonSelection(future_seasons=True)
+        arr.check_duplicate.return_value = DuplicateCheckResult()
+        arr.add_media.return_value = LibraryItem(
+            media_type="tv",
+            arr_id=99,
+            external_id=999999,
+            title="New Show",
+            year=2026,
+            size_on_disk_gb=0.0,
+            monitored=True,
+            has_file=False,
+        )
+        req_f = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="New Show",
+            external_id=999999,
+            status=RequestStatus.PENDING_APPROVAL,
+            season_mode="future",
+        )
+        app_f = await db.create_approval(
+            action_type=ApprovalActionType.REQUEST,
+            requester_id=201,
+            requester_name="alice",
+            media_type="tv",
+            title="New Show",
+            external_id=999999,
+            request_id=req_f.id,
+            season_mode="future",
+        )
+        view_f = ApprovalView(approval_id=app_f.id, workflow=workflow)
+        await view_f.approve_button.callback(_make_interaction(_make_user(100, "admin")))
+
+        arr.add_media.assert_awaited_once()
+        assert arr.add_media.await_args.kwargs["season"] == SeasonSelection(
+            future_seasons=True
+        )
     finally:
         await db.close()
