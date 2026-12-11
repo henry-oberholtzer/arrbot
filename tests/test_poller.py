@@ -21,6 +21,7 @@ from arrbot.bot import ArrBot
 from arrbot.config import parse_config
 from arrbot.db import Database, RequestStatus
 from arrbot.poller import DownloadPoller
+from arrbot.views import build_completion_embed
 
 
 def _make_config(
@@ -163,8 +164,10 @@ async def test_poll_once_transitions_approved_to_downloading_then_completed(
         assert "Inception" in msg
         assert isinstance(embed, discord.Embed)
         assert embed.title == "Inception (2010)"
+        assert embed.url == "https://www.themoviedb.org/movie/27205"
         assert embed.image.url == "https://img/inception.jpg"
         assert "finished downloading" in (embed.description or "")
+        assert not any(f.name == "Size" for f in embed.fields)
 
         done_req = await db.get_request(req.id)
         assert done_req is not None
@@ -289,6 +292,9 @@ async def test_poll_once_detects_completion_via_imported_history_and_dm_fallback
         channel.send.assert_awaited_once()
         user.send.assert_awaited_once()
         assert "Severance" in user.send.await_args.args[0]
+        dm_embed = user.send.await_args.kwargs["embed"]
+        assert dm_embed.url == "https://www.thetvdb.com/dereferrer/series/371980"
+        assert not any(f.name == "Size" for f in dm_embed.fields)
         updated = await db.get_request(req.id)
         assert updated is not None
         assert updated.status == RequestStatus.COMPLETED
@@ -500,10 +506,15 @@ async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_m
             for call in channel.send.await_args_list
         }
         assert sent_by_mention["<@201>"].image.url == "https://img/severance.jpg"
+        assert sent_by_mention["<@201>"].url == "https://www.thetvdb.com/dereferrer/series/371980"
         assert "TV series" in (sent_by_mention["<@201>"].description or "")
         assert sent_by_mention["<@202>"].image.url == "https://img/arrival.jpg"
+        assert sent_by_mention["<@202>"].url == "https://www.themoviedb.org/movie/329865"
         assert sent_by_mention["<@203>"].image.url is None
         assert sent_by_mention["<@203>"].title == "Indie Film (2025)"
+        assert sent_by_mention["<@203>"].url == "https://www.themoviedb.org/movie/999001"
+        for sent_embed in sent_by_mention.values():
+            assert not any(f.name == "Size" for f in sent_embed.fields)
 
 
 async def test_poll_once_notifies_multiple_requesters_in_single_message(
@@ -572,3 +583,33 @@ async def test_poll_once_notifies_multiple_requesters_in_single_message(
         # Subsequent poll does not re-notify
         assert await poller.poll_once() == 0
         channel.send.assert_awaited_once()
+
+
+def test_build_completion_embed_links_external_ids_and_omits_size() -> None:
+    movie_embed = build_completion_embed(
+        title="Inception",
+        media_type="movie",
+        external_id=27205,
+        request_id=1,
+        year=2010,
+    )
+    assert movie_embed.title == "Inception (2010)"
+    assert movie_embed.url == "https://www.themoviedb.org/movie/27205"
+    assert [f.name for f in movie_embed.fields] == ["Type", "Request"]
+
+    tv_embed = build_completion_embed(
+        title="Severance",
+        media_type="tv",
+        external_id=371980,
+        request_ids=[2, 3],
+    )
+    assert tv_embed.title == "Severance"
+    assert tv_embed.url == "https://www.thetvdb.com/dereferrer/series/371980"
+    assert [f.name for f in tv_embed.fields] == ["Type", "Requests"]
+
+    no_id_embed = build_completion_embed(
+        title="Unknown",
+        media_type="movie",
+        external_id=0,
+    )
+    assert no_id_embed.url is None

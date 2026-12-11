@@ -7,7 +7,12 @@ from typing import Any, Awaitable, Callable, Sequence
 
 import discord
 
-from arrbot.arr_service import LibraryItem, MediaSearchResult, is_http_url
+from arrbot.arr_service import (
+    LibraryItem,
+    MediaSearchResult,
+    build_external_media_url,
+    is_http_url,
+)
 from arrbot.db import MediaRequest
 
 
@@ -99,10 +104,10 @@ def build_completion_embed(
     *,
     title: str,
     media_type: str,
+    external_id: int | None = None,
     request_id: int | None = None,
     request_ids: Sequence[int] | None = None,
     year: int | None = None,
-    size_gb: float = 0.0,
     poster_url: str | None = None,
 ) -> discord.Embed:
     """Build an embed notifying requester(s) that their requested media finished downloading."""
@@ -112,6 +117,7 @@ def build_completion_embed(
 
     embed = discord.Embed(
         title=embed_title,
+        url=build_external_media_url(media_type, external_id),
         description=(
             f"Your requested {media_label} **{title}** has finished downloading "
             f"and is now available!"
@@ -134,8 +140,6 @@ def build_completion_embed(
         label = "Request" if len(resolved_ids) == 1 else "Requests"
         value = ", ".join(f"#{rid}" for rid in resolved_ids)
         embed.add_field(name=label, value=value, inline=True)
-    if size_gb > 0:
-        embed.add_field(name="Size", value=f"{size_gb:.1f} GB", inline=True)
     if is_http_url(poster_url):
         embed.set_image(url=poster_url)
     return embed

@@ -174,7 +174,7 @@ class DownloadPoller:
 
             completed_groups: dict[
                 tuple[str, int | str],
-                list[tuple[MediaRequest, LibraryItem | None, float | None]],
+                list[tuple[MediaRequest, LibraryItem | None]],
             ] = {}
 
             for req in requests:
@@ -223,33 +223,26 @@ class DownloadPoller:
                     if req.external_id > 0
                     else (media_type, f"arr:{resolved_arr_id or req.id}")
                 )
-                completed_groups.setdefault(group_key, []).append(
-                    (req, lib_item, updated_size)
-                )
+                completed_groups.setdefault(group_key, []).append((req, lib_item))
 
             for group in completed_groups.values():
                 group.sort(key=lambda entry: (entry[0].created_at, entry[0].id))
-                primary_req, primary_lib, primary_updated_size = group[0]
+                primary_req, primary_lib = group[0]
                 resolved_lib = next(
-                    (lib for _, lib, _ in group if lib is not None),
+                    (lib for _, lib in group if lib is not None),
                     primary_lib,
                 )
-                resolved_size = next(
-                    (
-                        size
-                        for _, _, size in group
-                        if size is not None and size > 0
-                    ),
-                    primary_updated_size
-                    if primary_updated_size is not None
+                resolved_external_id = (
+                    primary_req.external_id
+                    if primary_req.external_id > 0
                     else (
-                        resolved_lib.size_on_disk_gb
-                        if resolved_lib is not None and resolved_lib.size_on_disk_gb > 0
-                        else primary_req.size_gb
-                    ),
+                        resolved_lib.external_id
+                        if resolved_lib is not None and resolved_lib.external_id > 0
+                        else None
+                    )
                 )
                 poster_url = None
-                for req_item, lib_item, _ in group:
+                for req_item, lib_item in group:
                     if is_http_url(req_item.poster_url):
                         poster_url = req_item.poster_url
                         break
@@ -264,14 +257,14 @@ class DownloadPoller:
                     f"Your requested {media_label} **{primary_req.title}** has finished downloading "
                     f"and is now available!"
                 )
-                request_ids = [r.id for r, _, _ in group]
-                user_ids = [r.user_id for r, _, _ in group]
+                request_ids = [r.id for r, _ in group]
+                user_ids = [r.user_id for r, _ in group]
                 embed = build_completion_embed(
                     title=primary_req.title,
                     media_type=primary_req.media_type,
+                    external_id=resolved_external_id,
                     request_ids=request_ids,
                     year=resolved_lib.year if resolved_lib is not None else None,
-                    size_gb=resolved_size,
                     poster_url=poster_url,
                 )
                 await notify_users(

@@ -136,6 +136,17 @@ def is_http_url(value: Any) -> bool:
     return isinstance(value, str) and value.startswith(("http://", "https://"))
 
 
+def build_external_media_url(media_type: str, external_id: int | None) -> str | None:
+    """Return the TMDB (movie) or TheTVDB (TV series) URL for a valid external ID."""
+    if external_id is None or isinstance(external_id, bool) or external_id <= 0:
+        return None
+    if media_type == "movie":
+        return f"https://www.themoviedb.org/movie/{external_id}"
+    if media_type == "tv":
+        return f"https://www.thetvdb.com/dereferrer/series/{external_id}"
+    return None
+
+
 def _extract_poster_url(item: dict[str, Any]) -> str | None:
     remote_poster = item.get("remotePoster")
     if is_http_url(remote_poster):
