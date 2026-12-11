@@ -47,6 +47,13 @@ class ApprovalStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class ReportStatus(StrEnum):
+    """Lifecycle states for a user-submitted media issue report."""
+
+    OPEN = "open"
+    RESOLVED = "resolved"
+
+
 NON_QUOTA_STATUSES = (
     RequestStatus.REJECTED,
     RequestStatus.CANCELLED,
@@ -125,6 +132,27 @@ class UserQuotaUsage:
     window_days: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class MediaReport:
+    """Persistent record of a user-submitted issue report for library media."""
+
+    id: int
+    reporter_id: int
+    reporter_name: str
+    media_type: str
+    title: str
+    external_id: int
+    arr_id: int | None
+    issue: str
+    status: ReportStatus
+    message_id: int | None
+    channel_id: int | None
+    resolved_by: int | None
+    resolution_note: str | None
+    resolved_at: datetime | None
+    created_at: datetime
+
+
 _SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
 
@@ -180,6 +208,27 @@ CREATE TABLE IF NOT EXISTS pending_approvals (
 
 CREATE INDEX IF NOT EXISTS idx_pending_approvals_status
     ON pending_approvals (status, created_at);
+
+CREATE TABLE IF NOT EXISTS media_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reporter_id INTEGER NOT NULL,
+    reporter_name TEXT NOT NULL,
+    media_type TEXT NOT NULL CHECK (media_type IN ('movie', 'tv')),
+    title TEXT NOT NULL,
+    external_id INTEGER NOT NULL,
+    arr_id INTEGER,
+    issue TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'resolved')),
+    message_id INTEGER,
+    channel_id INTEGER,
+    resolved_by INTEGER,
+    resolution_note TEXT,
+    resolved_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_reports_status
+    ON media_reports (status, created_at);
 """
 
 
@@ -268,6 +317,27 @@ def _row_to_approval(row: aiosqlite.Row) -> PendingApproval:
         created_at=_parse_dt(row["created_at"]),
         season_number=row["season_number"],
         season_mode=row["season_mode"],
+    )
+
+
+def _row_to_report(row: aiosqlite.Row) -> MediaReport:
+    resolved_at = _parse_dt(row["resolved_at"]) if row["resolved_at"] else None
+    return MediaReport(
+        id=row["id"],
+        reporter_id=row["reporter_id"],
+        reporter_name=row["reporter_name"],
+        media_type=row["media_type"],
+        title=row["title"],
+        external_id=row["external_id"],
+        arr_id=row["arr_id"],
+        issue=row["issue"],
+        status=ReportStatus(row["status"]),
+        message_id=row["message_id"],
+        channel_id=row["channel_id"],
+        resolved_by=row["resolved_by"],
+        resolution_note=row["resolution_note"],
+        resolved_at=resolved_at,
+        created_at=_parse_dt(row["created_at"]),
     )
 
 
@@ -793,6 +863,141 @@ class Database:
         )
         await conn.commit()
         return await self.get_approval(approval_id)
+
+    async def create_report(
+        self,
+        *,
+        reporter_id: int,
+        reporter_name: str,
+        media_type: str,
+        title: str,
+        external_id: int,
+        issue: str,
+        arr_id: int | None = None,
+        message_id: int | None = None,
+        channel_id: int | None = None,
+        created_at: datetime | None = None,
+    ) -> MediaReport:
+        """Create and persist an open media issue report."""
+        normalized_type = _validate_media_type(media_type)
+        cleaned_issue = issue.strip()
+        if not cleaned_issue:
+            raise ValueError("Report issue description cannot be empty.")
+
+        conn = self._require_conn()
+        timestamp = _format_dt(_utc_now(created_at))
+        cursor = await conn.execute(
+            """
+            INSERT INTO media_reports (
+                reporter_id, reporter_name, media_type, title, external_id,
+                arr_id, issue, status, message_id, channel_id, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                reporter_id,
+                reporter_name,
+                normalized_type,
+                title,
+                external_id,
+                arr_id,
+                cleaned_issue,
+                ReportStatus.OPEN.value,
+                message_id,
+                channel_id,
+                timestamp,
+            ),
+        )
+        await conn.commit()
+        assert cursor.lastrowid is not None
+        created = await self.get_report(cursor.lastrowid)
+        assert created is not None
+        return created
+
+    async def get_report(self, report_id: int) -> MediaReport | None:
+        """Fetch a single media report by ID."""
+        conn = self._require_conn()
+        async with conn.execute(
+            "SELECT * FROM media_reports WHERE id = ?", (report_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return _row_to_report(row) if row is not None else None
+
+    async def set_report_message(
+        self, report_id: int, *, message_id: int, channel_id: int
+    ) -> MediaReport | None:
+        """Attach Discord message/channel IDs to an existing media report."""
+        conn = self._require_conn()
+        cursor = await conn.execute(
+            "UPDATE media_reports SET message_id = ?, channel_id = ? WHERE id = ?",
+            (message_id, channel_id, report_id),
+        )
+        await conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        return await self.get_report(report_id)
+
+    async def list_reports(
+        self, *, status: ReportStatus | str | None = None
+    ) -> list[MediaReport]:
+        """List media reports ordered oldest-first, optionally filtered by status."""
+        conn = self._require_conn()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(ReportStatus(status).value)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        async with conn.execute(
+            f"""
+            SELECT * FROM media_reports
+            {where_sql}
+            ORDER BY created_at ASC, id ASC
+            """,
+            params,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_report(row) for row in rows]
+
+    async def resolve_report(
+        self,
+        report_id: int,
+        *,
+        resolved_by: int,
+        resolution_note: str | None = None,
+        resolved_at: datetime | None = None,
+    ) -> MediaReport | None:
+        """Mark an open media report as resolved with an optional admin note."""
+        conn = self._require_conn()
+        existing = await self.get_report(report_id)
+        if existing is None:
+            return None
+        if existing.status != ReportStatus.OPEN:
+            raise DatabaseError(
+                f"Report {report_id} is already resolved with status '{existing.status.value}'."
+            )
+
+        cleaned_note = resolution_note.strip() if resolution_note else None
+        if cleaned_note == "":
+            cleaned_note = None
+        timestamp = _format_dt(_utc_now(resolved_at))
+        await conn.execute(
+            """
+            UPDATE media_reports
+            SET status = ?, resolved_by = ?, resolution_note = ?, resolved_at = ?
+            WHERE id = ? AND status = ?
+            """,
+            (
+                ReportStatus.RESOLVED.value,
+                resolved_by,
+                cleaned_note,
+                timestamp,
+                report_id,
+                ReportStatus.OPEN.value,
+            ),
+        )
+        await conn.commit()
+        return await self.get_report(report_id)
 
     @staticmethod
     def _normalize_window_days(window_days: int | None) -> int | None:

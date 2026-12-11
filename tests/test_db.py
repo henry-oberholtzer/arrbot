@@ -12,6 +12,7 @@ from arrbot.db import (
     ApprovalStatus,
     Database,
     DatabaseError,
+    ReportStatus,
     RequestStatus,
 )
 
@@ -711,3 +712,95 @@ async def test_legacy_database_migrates_season_columns(tmp_path: Path) -> None:
         assert legacy_row.first_episode_notified is False
         assert legacy_row.baseline_season_number is None
         assert legacy_row.tracked_season_number is None
+
+
+async def test_media_report_lifecycle_and_validation(db: Database) -> None:
+    t0 = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    report = await db.create_report(
+        reporter_id=101,
+        reporter_name="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        arr_id=12,
+        issue="  Missing English subtitles  ",
+        created_at=t0,
+    )
+    assert report.id == 1
+    assert report.status == ReportStatus.OPEN
+    assert report.issue == "Missing English subtitles"
+    assert report.message_id is None
+    assert report.channel_id is None
+    assert report.resolved_by is None
+    assert report.resolution_note is None
+    assert report.resolved_at is None
+    assert report.created_at == t0
+
+    updated_msg = await db.set_report_message(
+        report.id, message_id=9001, channel_id=8001
+    )
+    assert updated_msg is not None
+    assert updated_msg.message_id == 9001
+    assert updated_msg.channel_id == 8001
+    assert await db.set_report_message(999, message_id=1, channel_id=2) is None
+
+    second = await db.create_report(
+        reporter_id=102,
+        reporter_name="bob",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        issue="Audio desync in S01E03",
+        created_at=t0 + timedelta(minutes=5),
+    )
+
+    open_reports = await db.list_reports(status=ReportStatus.OPEN)
+    assert [r.id for r in open_reports] == [report.id, second.id]
+
+    t1 = t0 + timedelta(hours=1)
+    resolved = await db.resolve_report(
+        report.id,
+        resolved_by=999,
+        resolution_note="  Replaced release with WEB-DL  ",
+        resolved_at=t1,
+    )
+    assert resolved is not None
+    assert resolved.status == ReportStatus.RESOLVED
+    assert resolved.resolved_by == 999
+    assert resolved.resolution_note == "Replaced release with WEB-DL"
+    assert resolved.resolved_at == t1
+
+    assert [r.id for r in await db.list_reports(status=ReportStatus.OPEN)] == [second.id]
+    assert [r.id for r in await db.list_reports(status=ReportStatus.RESOLVED)] == [
+        report.id
+    ]
+    assert [r.id for r in await db.list_reports()] == [report.id, second.id]
+
+    resolved_blank_note = await db.resolve_report(
+        second.id, resolved_by=999, resolution_note="   "
+    )
+    assert resolved_blank_note is not None
+    assert resolved_blank_note.resolution_note is None
+
+    assert await db.resolve_report(9999, resolved_by=999) is None
+    with pytest.raises(DatabaseError, match="already resolved"):
+        await db.resolve_report(report.id, resolved_by=999)
+
+    with pytest.raises(ValueError, match="empty"):
+        await db.create_report(
+            reporter_id=1,
+            reporter_name="alice",
+            media_type="movie",
+            title="Dune",
+            external_id=1,
+            issue="   ",
+        )
+    with pytest.raises(ValueError, match="media_type must be"):
+        await db.create_report(
+            reporter_id=1,
+            reporter_name="alice",
+            media_type="music",
+            title="Dune",
+            external_id=1,
+            issue="Broken",
+        )
