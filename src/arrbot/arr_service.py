@@ -718,13 +718,22 @@ class ArrService:
             payload["seasons"] = updated_seasons
         payload["monitorNewItems"] = "none"
 
-    async def _ensure_radarr_tag(self, label: str) -> int:
-        """Return the Radarr tag ID for ``label``, creating the tag if needed."""
+    @staticmethod
+    def _extract_tag_ids(payload: dict[str, Any]) -> list[int]:
+        return [
+            t
+            for t in (payload.get("tags") or [])
+            if isinstance(t, int) and not isinstance(t, bool)
+        ]
+
+    async def _ensure_tag(self, media_type: str, label: str) -> int:
+        """Return the Radarr/Sonarr tag ID for ``label``, creating the tag if needed."""
+        service, client, _ = self._service_meta(media_type)
         normalized_label = label.strip().lower()
         if not normalized_label:
             raise ValueError("Tag label cannot be empty.")
         existing_tags = await self._call(
-            "radarr", "list_tags", lambda: self._radarr.tag.get()
+            service, "list_tags", lambda: client.tag.get()
         )
         if isinstance(existing_tags, list):
             for entry in existing_tags:
@@ -736,51 +745,52 @@ class ArrService:
                     return tag_id
 
         created = await self._call(
-            "radarr",
+            service,
             "create_tag",
-            lambda: self._radarr.tag.create(label=normalized_label),
+            lambda: client.tag.create(label=normalized_label),
         )
         created_id = _extract_int(created.get("id")) if isinstance(created, dict) else None
         if created_id is None or created_id <= 0:
             raise ArrServiceError(
-                "radarr", "create_tag", f"Invalid tag response for label {normalized_label!r}."
+                service, "create_tag", f"Invalid tag response for label {normalized_label!r}."
             )
         return created_id
 
-    async def _fetch_raw_movie(self, arr_id: int) -> dict[str, Any]:
-        """Fetch raw Radarr movie JSON for an existing library entry."""
-        raw = await self._call(
-            "radarr", "get_movie", lambda: self._radarr.movie.get(item_id=arr_id)
-        )
+    async def _fetch_raw_item(self, media_type: str, arr_id: int) -> dict[str, Any]:
+        """Fetch raw Radarr movie or Sonarr series JSON for an existing library entry."""
+        service, client, _ = self._service_meta(media_type)
+        normalized = _validate_media_type(media_type)
+        resource = client.movie if normalized == "movie" else client.series
+        op = "get_movie" if normalized == "movie" else "get_series"
+        label = "Movie" if normalized == "movie" else "Series"
+        raw = await self._call(service, op, lambda: resource.get(item_id=arr_id))
         if isinstance(raw, list):
             if not raw or not isinstance(raw[0], dict):
-                raise ArrServiceError("radarr", "get_movie", f"Movie {arr_id} not found.")
+                raise ArrServiceError(service, op, f"{label} {arr_id} not found.")
             return deepcopy(raw[0])
         if isinstance(raw, dict) and raw.get("id"):
             return deepcopy(raw)
-        raise ArrServiceError("radarr", "get_movie", f"Movie {arr_id} not found.")
+        raise ArrServiceError(service, op, f"{label} {arr_id} not found.")
 
-    async def tag_movie_requester(self, arr_id: int, requester_id: int) -> None:
-        """Ensure a movie in Radarr carries the requester's Discord ID tag."""
+    async def tag_requester(
+        self, media_type: str, arr_id: int, requester_id: int
+    ) -> None:
+        """Ensure a Radarr movie or Sonarr series carries the requester's Discord ID tag."""
         if arr_id <= 0:
             raise ValueError("arr_id must be positive.")
         if requester_id <= 0:
             raise ValueError("requester_id must be positive.")
-        movie_data = await self._fetch_raw_movie(arr_id)
-        tag_id = await self._ensure_radarr_tag(str(requester_id))
-        existing_tags = [
-            t
-            for t in (movie_data.get("tags") or [])
-            if isinstance(t, int) and not isinstance(t, bool)
-        ]
+        service, client, _ = self._service_meta(media_type)
+        normalized = _validate_media_type(media_type)
+        item_data = await self._fetch_raw_item(normalized, arr_id)
+        tag_id = await self._ensure_tag(normalized, str(requester_id))
+        existing_tags = self._extract_tag_ids(item_data)
         if tag_id in existing_tags:
             return
-        movie_data["tags"] = [*existing_tags, tag_id]
-        await self._call(
-            "radarr",
-            "update_movie",
-            lambda: self._radarr.movie.update(movie_data),
-        )
+        item_data["tags"] = [*existing_tags, tag_id]
+        resource = client.movie if normalized == "movie" else client.series
+        update_op = "update_movie" if normalized == "movie" else "update_series"
+        await self._call(service, update_op, lambda: resource.update(item_data))
 
     async def add_media(
         self,
@@ -814,15 +824,13 @@ class ArrService:
                     f"'{dup.library_item.title}' is already in the library.",
                 )
 
+        merged_tags: list[int] | None = None
+        if requester_id is not None:
+            tag_id = await self._ensure_tag(normalized, str(requester_id))
+            merged_tags = list(dict.fromkeys([*self._extract_tag_ids(payload), tag_id]))
+
         if normalized == "movie":
-            if requester_id is not None:
-                tag_id = await self._ensure_radarr_tag(str(requester_id))
-                existing_tags = [
-                    t
-                    for t in (payload.get("tags") or [])
-                    if isinstance(t, int) and not isinstance(t, bool)
-                ]
-                merged_tags = list(dict.fromkeys([*existing_tags, tag_id]))
+            if merged_tags is not None:
                 added = await self._call(
                     service,
                     "add_movie",
@@ -848,6 +856,8 @@ class ArrService:
                     ),
                 )
         else:
+            if merged_tags is not None:
+                payload["tags"] = merged_tags
             if season is not None:
                 self._prepare_tv_payload_for_season(payload, season)
             if season is not None and season.future_seasons:
@@ -897,27 +907,23 @@ class ArrService:
                 )
         return _normalize_library_item(normalized, added)
 
-    async def _fetch_raw_series(self, arr_id: int) -> dict[str, Any]:
-        """Fetch raw Sonarr series JSON for an existing library entry."""
-        raw = await self._call(
-            "sonarr", "get_series", lambda: self._sonarr.series.get(item_id=arr_id)
-        )
-        if isinstance(raw, list):
-            if not raw or not isinstance(raw[0], dict):
-                raise ArrServiceError("sonarr", "get_series", f"Series {arr_id} not found.")
-            return deepcopy(raw[0])
-        if isinstance(raw, dict) and raw.get("id"):
-            return deepcopy(raw)
-        raise ArrServiceError("sonarr", "get_series", f"Series {arr_id} not found.")
-
     async def request_series_season(
-        self, arr_id: int, season: SeasonSelection
+        self,
+        arr_id: int,
+        season: SeasonSelection,
+        *,
+        requester_id: int | None = None,
     ) -> LibraryItem:
         """Enable monitoring on a season (or future seasons) of an existing Sonarr series."""
         if arr_id <= 0:
             raise ValueError("arr_id must be positive.")
-        series_data = await self._fetch_raw_series(arr_id)
+        series_data = await self._fetch_raw_item("tv", arr_id)
         series_data["monitored"] = True
+        if requester_id is not None:
+            tag_id = await self._ensure_tag("tv", str(requester_id))
+            existing_tags = self._extract_tag_ids(series_data)
+            if tag_id not in existing_tags:
+                series_data["tags"] = [*existing_tags, tag_id]
 
         if season.future_seasons:
             series_data["monitorNewItems"] = "all"
@@ -963,7 +969,7 @@ class ArrService:
         """Disable monitoring for a specific season (or future seasons) on an existing series."""
         if arr_id <= 0:
             raise ValueError("arr_id must be positive.")
-        series_data = await self._fetch_raw_series(arr_id)
+        series_data = await self._fetch_raw_item("tv", arr_id)
         if season.future_seasons:
             series_data["monitorNewItems"] = "none"
         else:

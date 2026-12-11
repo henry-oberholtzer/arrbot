@@ -78,6 +78,10 @@ def _make_mock_sonarr() -> SimpleNamespace:
             update=AsyncMock(return_value={}),
             delete=AsyncMock(return_value=True),
         ),
+        tag=SimpleNamespace(
+            get=AsyncMock(return_value=[]),
+            create=AsyncMock(return_value={"id": 1, "label": "201"}),
+        ),
         command=SimpleNamespace(
             execute=AsyncMock(return_value={"id": 2}),
         ),
@@ -789,7 +793,7 @@ async def test_radarr_requester_tagging_on_add_and_multi_user_tag_merge() -> Non
         "title": "Inception",
         "tags": [10],
     }
-    await service.tag_movie_requester(77, 202)
+    await service.tag_requester("movie", 77, 202)
     radarr.tag.create.assert_awaited_once_with(label="202")
     radarr.movie.update.assert_awaited_once()
     updated_movie = radarr.movie.update.await_args.args[0]
@@ -803,5 +807,62 @@ async def test_radarr_requester_tagging_on_add_and_multi_user_tag_merge() -> Non
         "title": "Inception",
         "tags": [10, 11],
     }
-    await service.tag_movie_requester(77, 201)
+    await service.tag_requester("movie", 77, 201)
     radarr.movie.update.assert_not_awaited()
+
+
+async def test_sonarr_requester_tagging_on_add_season_and_multi_user() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    sonarr.tag.get.return_value = [{"id": 20, "label": "201"}]
+    sonarr.tag.create.return_value = {"id": 21, "label": "202"}
+    sonarr.series.add.return_value = {
+        "id": 55,
+        "tvdbId": 371980,
+        "title": "Severance",
+        "monitored": True,
+        "tags": [20],
+        "statistics": {"episodeFileCount": 0},
+    }
+    sonarr.series.update.side_effect = lambda data: data
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    # First user adds new TV series for Season 1 -> payload carries tag 20 ("201")
+    await service.add_media(
+        "tv",
+        {
+            "tvdbId": 371980,
+            "title": "Severance",
+            "seasons": [{"seasonNumber": 1, "monitored": True}],
+        },
+        skip_duplicate_check=True,
+        season=SeasonSelection(season_number=1),
+        requester_id=201,
+    )
+    assert sonarr.series.add.await_args.args[0]["tags"] == [20]
+
+    # Second user requests Season 2 on existing series -> merges tag 21 ("202") with 20 ("201")
+    sonarr.series.get.return_value = {
+        "id": 55,
+        "tvdbId": 371980,
+        "title": "Severance",
+        "monitored": True,
+        "tags": [20],
+        "seasons": [
+            {"seasonNumber": 1, "monitored": True},
+            {"seasonNumber": 2, "monitored": False},
+        ],
+        "statistics": {"episodeFileCount": 9},
+    }
+    await service.request_series_season(
+        55, SeasonSelection(season_number=2), requester_id=202
+    )
+    updated_series = sonarr.series.update.await_args.args[0]
+    assert updated_series["tags"] == [20, 21]
+
+    # Third user joins active download via tag_requester("tv", ...)
+    sonarr.tag.create.return_value = {"id": 22, "label": "203"}
+    sonarr.series.get.return_value = updated_series
+    await service.tag_requester("tv", 55, 203)
+    assert sonarr.series.update.await_args.args[0]["tags"] == [20, 21, 22]
