@@ -16,6 +16,8 @@ from arrbot.arr_service import (
     LibraryItem,
     MediaSearchResult,
     QueueItem,
+    SeasonInfo,
+    SeasonSelection,
     StatusOverview,
 )
 from arrbot.bot import (
@@ -126,6 +128,8 @@ def _make_mock_arr() -> SimpleNamespace:
         search=AsyncMock(return_value=[]),
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
+        request_series_season=AsyncMock(),
+        unmonitor_series_season=AsyncMock(),
         search_existing=AsyncMock(),
         list_library=AsyncMock(return_value=[]),
         find_in_library=AsyncMock(return_value=None),
@@ -1605,3 +1609,203 @@ async def test_requests_me_paginates_across_multiple_embeds_when_very_large(
     combined = "\n".join(combined_lines)
     for idx in range(110):
         assert f"Long Series Title Entry {idx:03d} Extended Name" in combined
+
+
+async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_library(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    show = MediaSearchResult(
+        media_type="tv",
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        overview="Office mystery.",
+        poster_url="https://img/sev.jpg",
+        estimated_size_gb=10.0,
+        in_library=True,
+        arr_id=15,
+        raw={"tvdbId": 371980, "title": "Severance", "status": "continuing"},
+        seasons=(
+            SeasonInfo(1, True, 9, 9, 9, 18.0),
+            SeasonInfo(2, False, 10, 0, 10, 0.0),
+        ),
+        series_status="continuing",
+    )
+    lib_show = LibraryItem(
+        media_type="tv",
+        arr_id=15,
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        size_on_disk_gb=18.0,
+        monitored=True,
+        has_file=True,
+        seasons=show.seasons,
+        series_status="continuing",
+    )
+    arr.search.return_value = [show]
+    arr.check_duplicate.return_value = DuplicateCheckResult(library_item=lib_show)
+    arr.find_in_library.return_value = lib_show
+
+    user = _make_user(201, "alice")
+    inter = _make_interaction(user, command_name="request tv")
+    await bot.handle_request_command(inter, media_type="tv", name="Severance")
+
+    view: RequestConfirmView = inter.followup.send.await_args.kwargs["view"]
+    assert view.season_select is not None
+    assert [opt.value for opt in view.season_select.options] == ["1", "2", "future"]
+    assert view.selected_season == SeasonSelection(season_number=2)
+
+    # Choosing Season 1 (already downloaded) is blocked
+    await bot._on_request_selected(
+        _make_interaction(user),
+        media_type="tv",
+        result=show,
+        season=SeasonSelection(season_number=1),
+    )
+    # Submitting Season 2 on existing library series calls request_series_season
+    submit_inter = _make_interaction(user)
+    await view.submit_button.callback(submit_inter)
+    arr.request_series_season.assert_awaited_once_with(
+        15, SeasonSelection(season_number=2)
+    )
+    assert "Season 2" in submit_inter.response.edit_message.await_args.kwargs["content"]
+
+    # Requesting Future Seasons also succeeds with baseline_season_number=2
+    fut_inter = _make_interaction(user)
+    await bot._on_request_selected(
+        fut_inter,
+        media_type="tv",
+        result=show,
+        season=SeasonSelection(future_seasons=True),
+    )
+    assert arr.request_series_season.await_count == 2
+    reqs = await db.list_requests(user_id=201)
+    assert [(r.season_mode, r.season_number, r.baseline_season_number) for r in reqs] == [
+        ("future", None, 2),
+        ("season", 2, None),
+    ]
+
+    # /requests me displays season labels
+    me_inter = _make_interaction(user, command_name="requests me")
+    await bot.handle_my_requests_command(me_inter)
+    me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
+    me_text = me_embed.fields[0].value or ""
+    assert "Severance (Season 2)" in me_text
+    assert "Severance (Future Seasons)" in me_text
+
+
+async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seasons(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(max_requests=2, require_for_requests=False)
+    user = _make_user(201, "alice")
+
+    # Stale COMPLETED request for Season 1 where Sonarr no longer has files for Season 1
+    stale_s1 = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=15,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=1,
+    )
+    s2_req = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=15,
+        status=RequestStatus.DOWNLOADING,
+        season_mode="season",
+        season_number=2,
+    )
+
+    # Cancelling Season 2 when Season 1 is still active unmonitors Season 2 instead of deleting series
+    arr.find_in_queue.return_value = QueueItem(
+        media_type="tv",
+        queue_id=701,
+        arr_id=15,
+        external_id=371980,
+        title="Severance S02E01",
+        status="downloading",
+        tracked_download_status="ok",
+        tracked_download_state="downloading",
+        size_gb=1.0,
+        sizeleft_gb=0.5,
+        progress_percent=50.0,
+        timeleft="00:02:00",
+        season_number=2,
+    )
+    cancel_inter = _make_interaction(user)
+    await bot._on_incomplete_request_selected(cancel_inter, s2_req)
+    arr.remove_from_queue.assert_awaited_once_with("tv", 701, remove_from_client=True)
+    arr.unmonitor_series_season.assert_awaited_once_with(
+        15, SeasonSelection(season_number=2)
+    )
+    arr.delete_media.assert_not_awaited()
+    assert (await db.get_request(s2_req.id)).status == RequestStatus.CANCELLED  # type: ignore[union-attr]
+
+    # Re-requesting Season 1 when files are gone clears stale COMPLETED row and re-requests
+    show = MediaSearchResult(
+        media_type="tv",
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=10.0,
+        in_library=True,
+        arr_id=15,
+        raw={"tvdbId": 371980, "title": "Severance"},
+        seasons=(SeasonInfo(1, False, 9, 0, 9, 0.0),),
+    )
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="tv",
+            arr_id=15,
+            external_id=371980,
+            title="Severance",
+            year=2022,
+            size_on_disk_gb=0.0,
+            monitored=True,
+            has_file=False,
+            seasons=(SeasonInfo(1, False, 9, 0, 9, 0.0),),
+        )
+    )
+    req_s1_again = _make_interaction(user)
+    await bot._on_request_selected(
+        req_s1_again,
+        media_type="tv",
+        result=show,
+        season=SeasonSelection(season_number=1),
+    )
+    assert (await db.get_request(stale_s1.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+    arr.request_series_season.assert_awaited_with(
+        15, SeasonSelection(season_number=1)
+    )
+
+    # Releasing an oldest season request when another season is active retains the series
+    s3_req = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=15,
+        status=RequestStatus.PENDING,
+        season_mode="season",
+        season_number=3,
+    )
+    arr.find_in_queue.return_value = None
+    release_msg = await bot._remove_oldest_request(
+        _make_interaction(user), s3_req
+    )
+    assert "kept for other requester" in release_msg
+    arr.delete_media.assert_not_awaited()
+    assert (await db.get_request(s3_req.id)).status == RequestStatus.RETAINED  # type: ignore[union-attr]

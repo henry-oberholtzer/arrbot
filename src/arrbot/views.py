@@ -14,6 +14,7 @@ from arrbot.arr_service import (
     SeasonInfo,
     SeasonSelection,
     build_external_media_url,
+    format_season_label,
     is_http_url,
 )
 from arrbot.db import MediaRequest
@@ -524,14 +525,17 @@ class ConfirmDeleteView(discord.ui.View):
 
 class _IncompleteRequestSelect(discord.ui.Select["IncompleteRequestSelectView"]):
     def __init__(self, requests: Sequence[MediaRequest]) -> None:
-        options = [
-            discord.SelectOption(
-                label=_truncate(f"[{req.media_type.upper()}] {req.title}", 100),
-                value=str(req.id),
-                description=_truncate(f"Status: {req.status.value} • Request #{req.id}", 100),
+        options = []
+        for req in requests[:25]:
+            season_label = format_season_label(req.season_mode, req.season_number)
+            title_part = f"{req.title} ({season_label})" if season_label else req.title
+            options.append(
+                discord.SelectOption(
+                    label=_truncate(f"[{req.media_type.upper()}] {title_part}", 100),
+                    value=str(req.id),
+                    description=_truncate(f"Status: {req.status.value} • Request #{req.id}", 100),
+                )
             )
-            for req in requests[:25]
-        ]
         super().__init__(
             placeholder="Select an incomplete request to remove...",
             min_values=1,
