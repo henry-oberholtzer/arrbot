@@ -83,28 +83,6 @@ def _build_media_select_options(
     return options
 
 
-def _format_season_option_description(
-    season: SeasonInfo, *, in_library: bool
-) -> str | None:
-    if season.is_completed:
-        return _truncate(
-            f"Downloaded • {season.episode_file_count}/{season.total_episode_count} episodes",
-            100,
-        )
-    if season.has_any_file:
-        return _truncate(
-            f"Partial • {season.episode_file_count}/{season.total_episode_count} episodes",
-            100,
-        )
-    if season.monitored and in_library:
-        if season.total_episode_count > 0:
-            return _truncate(f"Monitored • {season.total_episode_count} episodes", 100)
-        return "Monitored"
-    if season.total_episode_count > 0:
-        return _truncate(f"{season.total_episode_count} episodes", 100)
-    return "Upcoming / un-aired"
-
-
 def _default_season_selection(
     seasons: Sequence[SeasonInfo], *, is_continuing: bool
 ) -> SeasonSelection | None:
@@ -130,15 +108,27 @@ def _build_season_select_options(
     is_continuing = (result.series_status or "").lower() == "continuing"
     sorted_seasons = sorted(result.seasons, key=lambda s: s.season_number)
     if len(sorted_seasons) < 24:
-        visible_seasons = list(sorted_seasons)
+        visible_seasons = list(reversed(sorted_seasons))
     else:
-        visible_seasons = list(sorted_seasons[-24:])
+        visible_seasons = list(reversed(sorted_seasons[-24:]))
 
     resolved_selected = selected_season or _default_season_selection(
         visible_seasons, is_continuing=is_continuing
     )
 
     options: list[discord.SelectOption] = []
+    if is_continuing:
+        is_default = (
+            resolved_selected is not None and resolved_selected.future_seasons
+        )
+        options.append(
+            discord.SelectOption(
+                label="Future Seasons",
+                value="future",
+                default=is_default,
+            )
+        )
+
     for season in visible_seasons:
         sel = SeasonSelection(season_number=season.season_number)
         is_default = (
@@ -150,22 +140,6 @@ def _build_season_select_options(
             discord.SelectOption(
                 label=_truncate(sel.label, 100),
                 value=str(season.season_number),
-                description=_format_season_option_description(
-                    season, in_library=result.in_library
-                ),
-                default=is_default,
-            )
-        )
-
-    if is_continuing:
-        is_default = (
-            resolved_selected is not None and resolved_selected.future_seasons
-        )
-        options.append(
-            discord.SelectOption(
-                label="Future Seasons",
-                value="future",
-                description="Monitor upcoming / un-aired seasons and episodes",
                 default=is_default,
             )
         )

@@ -1654,7 +1654,8 @@ async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_l
 
     view: RequestConfirmView = inter.followup.send.await_args.kwargs["view"]
     assert view.season_select is not None
-    assert [opt.value for opt in view.season_select.options] == ["1", "2", "future"]
+    assert [opt.value for opt in view.season_select.options] == ["future", "2", "1"]
+    assert all(opt.description is None for opt in view.season_select.options)
     assert view.selected_season == SeasonSelection(season_number=2)
 
     # Choosing Season 1 (already downloaded) is blocked

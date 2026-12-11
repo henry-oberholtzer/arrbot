@@ -88,8 +88,9 @@ async def test_tv_request_confirm_view_shows_and_updates_season_dropdown() -> No
     assert view.submit_button.row == 2
     assert view.cancel_button.row == 2
 
-    # Show 1 (< 24 seasons, continuing): includes Season 0, Season 1, Season 2, and Future Seasons
-    assert [opt.value for opt in view.season_select.options] == ["0", "1", "2", "future"]
+    # Show 1 (< 24 seasons, continuing): Future Seasons at top, then descending (2, 1, 0)
+    assert [opt.value for opt in view.season_select.options] == ["future", "2", "1", "0"]
+    assert all(opt.description is None for opt in view.season_select.options)
     # Default picks first incomplete regular season (Season 2)
     assert view.selected_season == SeasonSelection(season_number=2)
 
@@ -108,29 +109,30 @@ async def test_tv_request_confirm_view_shows_and_updates_season_dropdown() -> No
     edited_embed = owner_inter.response.edit_message.await_args.kwargs["embed"]
     assert "Selected: Future Seasons" in (edited_embed.footer.text or "")
 
-    # Switching to Show 2 (ended) rebuilds season dropdown without Future Seasons
+    # Switching to Show 2 (ended) rebuilds season dropdown descending without Future Seasons
     switch_inter = _make_interaction(50)
     view.select._values = ["1"]
     await view.select.callback(switch_inter)
     assert view.selected_item == show2
     assert view.season_select is not None
-    assert [opt.value for opt in view.season_select.options] == ["1", "2"]
-    assert view.selected_season == SeasonSelection(season_number=1)
+    assert [opt.value for opt in view.season_select.options] == ["2", "1"]
+    assert all(opt.description is None for opt in view.season_select.options)
+    assert view.selected_season == SeasonSelection(season_number=2)
 
-    # Pick Season 2 and submit
-    pick_s2_inter = _make_interaction(50)
-    view.season_select._values = ["2"]
-    await view.season_select.callback(pick_s2_inter)
+    # Pick Season 1 and submit
+    pick_s1_inter = _make_interaction(50)
+    view.season_select._values = ["1"]
+    await view.season_select.callback(pick_s1_inter)
     submit_inter = _make_interaction(50)
     await view.submit_button.callback(submit_inter)
-    assert submitted == [(show2, SeasonSelection(season_number=2))]
+    assert submitted == [(show2, SeasonSelection(season_number=1))]
 
 
 async def test_tv_season_dropdown_truncates_over_24_seasons_and_keeps_season_0_under_24() -> None:
     async def _noop(inter, item, season) -> None:
         return None
 
-    # 23 seasons including Season 0 (< 24): Season 0 is kept + Future Seasons = 24 options
+    # 23 seasons including Season 0 (< 24): Future Seasons at top, then 22..0 = 24 options
     under_24 = _tv_result(
         status="continuing",
         seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(0, 23)),
@@ -138,11 +140,10 @@ async def test_tv_season_dropdown_truncates_over_24_seasons_and_keeps_season_0_u
     view_under = RequestConfirmView(requester_id=1, items=[under_24], on_submit=_noop)
     assert view_under.season_select is not None
     values_under = [opt.value for opt in view_under.season_select.options]
-    assert values_under[0] == "0"
-    assert values_under[-1] == "future"
+    assert values_under == ["future"] + [str(n) for n in range(22, -1, -1)]
     assert len(values_under) == 24
 
-    # 30 seasons (0..29) + continuing: keeps most recent 24 (6..29) + Future Seasons = 25 options
+    # 30 seasons (0..29) + continuing: Future Seasons at top, then most recent 24 descending (29..6) = 25 options
     over_24 = _tv_result(
         status="continuing",
         seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(0, 30)),
@@ -150,10 +151,10 @@ async def test_tv_season_dropdown_truncates_over_24_seasons_and_keeps_season_0_u
     view_over = RequestConfirmView(requester_id=1, items=[over_24], on_submit=_noop)
     assert view_over.season_select is not None
     values_over = [opt.value for opt in view_over.season_select.options]
-    assert values_over == [str(n) for n in range(6, 30)] + ["future"]
+    assert values_over == ["future"] + [str(n) for n in range(29, 5, -1)]
     assert len(values_over) == 25
 
-    # 30 seasons + ended: keeps most recent 24 (6..29) and omits Future Seasons
+    # 30 seasons + ended: most recent 24 descending (29..6) and omits Future Seasons
     ended_over_24 = _tv_result(
         status="ended",
         seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(0, 30)),
@@ -161,7 +162,7 @@ async def test_tv_season_dropdown_truncates_over_24_seasons_and_keeps_season_0_u
     view_ended = RequestConfirmView(requester_id=1, items=[ended_over_24], on_submit=_noop)
     assert view_ended.season_select is not None
     assert [opt.value for opt in view_ended.season_select.options] == [
-        str(n) for n in range(6, 30)
+        str(n) for n in range(29, 5, -1)
     ]
 
 
