@@ -47,6 +47,9 @@ def _make_mock_radarr() -> SimpleNamespace:
             add=AsyncMock(return_value={}),
             delete=AsyncMock(return_value=None),
         ),
+        command=SimpleNamespace(
+            execute=AsyncMock(return_value={"id": 1}),
+        ),
         queue=SimpleNamespace(
             get=AsyncMock(return_value={"records": [], "totalRecords": 0}),
             delete=AsyncMock(return_value=None),
@@ -65,6 +68,9 @@ def _make_mock_sonarr() -> SimpleNamespace:
             get=AsyncMock(return_value=[]),
             add=AsyncMock(return_value={}),
             delete=AsyncMock(return_value=True),
+        ),
+        command=SimpleNamespace(
+            execute=AsyncMock(return_value={"id": 2}),
         ),
         queue=SimpleNamespace(
             get=AsyncMock(return_value={"records": [], "totalRecords": 0}),
@@ -527,3 +533,22 @@ async def test_library_item_extracts_poster_url_preferring_http_remote_url() -> 
 
     assert movies[0].poster_url == "https://img/inception-poster.jpg"
     assert shows[0].poster_url == "https://img/sev-poster.jpg"
+
+
+async def test_search_existing_dispatches_radarr_and_sonarr_commands() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    await service.search_existing("movie", 42)
+    radarr.command.execute.assert_awaited_once_with("MoviesSearch", movieIds=[42])
+
+    await service.search_existing("tv", 99)
+    sonarr.command.execute.assert_awaited_once_with("SeriesSearch", seriesId=99)
+
+    with pytest.raises(ValueError, match="arr_id"):
+        await service.search_existing("movie", 0)
+
+    radarr.command.execute.side_effect = PyarrConnectionError("offline")
+    with pytest.raises(ArrServiceError, match="radarr.search_existing failed"):
+        await service.search_existing("movie", 42)

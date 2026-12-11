@@ -11,7 +11,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from arrbot.approvals import ApprovalWorkflow
-from arrbot.arr_service import ArrService, ArrServiceError, LibraryItem, MediaSearchResult
+from arrbot.arr_service import (
+    ArrService,
+    ArrServiceError,
+    DuplicateCheckResult,
+    LibraryItem,
+    MediaSearchResult,
+)
 from arrbot.config import AppConfig
 from arrbot.db import (
     NON_QUOTA_STATUSES,
@@ -469,6 +475,45 @@ class ArrBot(commands.Bot):
         if inspect.iscoroutinefunction(getattr(sent, "delete", None)):
             view.message = sent
 
+    async def _reconcile_completed_requests(
+        self,
+        *,
+        media_type: str,
+        external_id: int,
+        dup: DuplicateCheckResult,
+        active_reqs: list[MediaRequest],
+    ) -> tuple[bool, DuplicateCheckResult, list[MediaRequest]]:
+        """Verify completed DB requests against Radarr/Sonarr and clear stale rows.
+
+        Returns ``(is_actually_completed, updated_dup, remaining_in_progress_reqs)``.
+        """
+        completed_reqs = [r for r in active_reqs if r.status == RequestStatus.COMPLETED]
+        if completed_reqs:
+            lib_item = (
+                dup.library_item
+                if dup.library_item is not None
+                else await self.arr.find_in_library(media_type, external_id)
+            )
+            if lib_item is not None and lib_item.has_file:
+                return True, dup, active_reqs
+
+            await self.db.update_active_requests_status(
+                media_type=media_type,
+                external_id=external_id,
+                status=RequestStatus.DELETED,
+                from_statuses=(RequestStatus.COMPLETED,),
+            )
+            if dup.library_item is None and lib_item is not None:
+                dup = DuplicateCheckResult(
+                    library_item=lib_item, queue_item=dup.queue_item
+                )
+            in_progress = [r for r in active_reqs if r.status != RequestStatus.COMPLETED]
+            return False, dup, in_progress
+
+        if dup.library_item is not None and dup.library_item.has_file:
+            return True, dup, active_reqs
+        return False, dup, active_reqs
+
     async def _on_request_selected(
         self,
         interaction: discord.Interaction,
@@ -478,7 +523,16 @@ class ArrBot(commands.Bot):
     ) -> None:
         """Process a user's selected movie or TV series request."""
         dup = await self.arr.check_duplicate(media_type, result.external_id)
-        if dup.library_item is not None:
+        active_reqs = await self.db.find_active_requests(
+            media_type=media_type, external_id=result.external_id
+        )
+        is_completed, dup, in_progress_reqs = await self._reconcile_completed_requests(
+            media_type=media_type,
+            external_id=result.external_id,
+            dup=dup,
+            active_reqs=active_reqs,
+        )
+        if is_completed:
             await _edit_or_send(
                 interaction,
                 f"**{result.title}** is already in the library.",
@@ -497,10 +551,8 @@ class ArrBot(commands.Bot):
             )
             return
 
-        active_req = await self.db.find_active_request(
-            media_type=media_type, external_id=result.external_id
-        )
-        if active_req is not None:
+        if in_progress_reqs:
+            active_req = in_progress_reqs[-1]
             await _edit_or_send(
                 interaction,
                 f"**{result.title}** already has an active request (status: `{active_req.status.value}`).",
@@ -553,7 +605,7 @@ class ArrBot(commands.Bot):
             return
 
         msg = await self._submit_or_queue_request(
-            interaction, media_type=media_type, result=result
+            interaction, media_type=media_type, result=result, dup=dup
         )
         await _edit_or_send(
             interaction,
@@ -569,6 +621,7 @@ class ArrBot(commands.Bot):
         *,
         media_type: str,
         result: MediaSearchResult,
+        dup: DuplicateCheckResult | None = None,
     ) -> str:
         """Submit a request to Radarr/Sonarr or queue it for admin approval."""
         needs_approval = (
@@ -608,8 +661,36 @@ class ArrBot(commands.Bot):
                 await self.approval_dispatcher(approval)
             return f"Request for **{result.title}** has been submitted for admin approval (#{req.id})."
 
+        if dup is None:
+            dup = await self.arr.check_duplicate(media_type, result.external_id)
+
+        if dup.library_item is not None:
+            arr_id = dup.library_item.arr_id
+            resolved_title = dup.library_item.title
+            await self.arr.search_existing(media_type, arr_id)
+            await self.db.create_request(
+                user_id=interaction.user.id,
+                username=str(interaction.user),
+                media_type=media_type,
+                title=resolved_title,
+                external_id=result.external_id,
+                arr_id=arr_id,
+                size_gb=result.estimated_size_gb,
+                status=RequestStatus.PENDING,
+                poster_url=result.poster_url,
+            )
+            log_media_request(
+                user_id=interaction.user.id,
+                username=str(interaction.user),
+                media_type=media_type,
+                title=resolved_title,
+                external_id=result.external_id,
+                status="searched_existing",
+            )
+            return f"Triggered search for **{resolved_title}**!"
+
         added = await self.arr.add_media(media_type, result, skip_duplicate_check=True)
-        req = await self.db.create_request(
+        await self.db.create_request(
             user_id=interaction.user.id,
             username=str(interaction.user),
             media_type=media_type,

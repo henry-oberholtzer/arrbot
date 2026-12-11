@@ -94,6 +94,7 @@ def _make_mock_arr() -> SimpleNamespace:
         search=AsyncMock(return_value=[]),
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
+        search_existing=AsyncMock(),
         find_in_library=AsyncMock(return_value=None),
         delete_media=AsyncMock(),
         close=AsyncMock(),
@@ -576,5 +577,68 @@ async def test_deny_pending_deletion_marks_retained(tmp_path: Path) -> None:
         updated_req = await db.get_request(req.id)
         assert updated_req is not None
         assert updated_req.status == RequestStatus.RETAINED
+    finally:
+        await db.close()
+
+
+async def test_approve_second_user_request_for_existing_item_searches_without_error(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    db = Database(cfg.database.path)
+    await db.initialize()
+    try:
+        arr = _make_mock_arr()
+        arr.check_duplicate.return_value = DuplicateCheckResult(
+            library_item=LibraryItem(
+                media_type="movie",
+                arr_id=77,
+                external_id=27205,
+                title="Inception",
+                year=2010,
+                size_on_disk_gb=0.0,
+                monitored=True,
+                has_file=False,
+            )
+        )
+        requester = _make_user(202, "bob")
+        bot = SimpleNamespace(
+            add_view=MagicMock(),
+            get_user=MagicMock(return_value=requester),
+            fetch_user=AsyncMock(return_value=requester),
+            get_channel=MagicMock(return_value=None),
+        )
+        workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        req = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            size_gb=12.0,
+            status=RequestStatus.PENDING_APPROVAL,
+        )
+        approval = await db.create_approval(
+            action_type=ApprovalActionType.REQUEST,
+            requester_id=202,
+            requester_name="bob",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            size_gb=12.0,
+            request_id=req.id,
+        )
+        view = ApprovalView(approval_id=approval.id, workflow=workflow)
+
+        admin_inter = _make_interaction(_make_user(100, "admin"))
+        await view.approve_button.callback(admin_inter)
+
+        arr.add_media.assert_not_awaited()
+        arr.search_existing.assert_awaited_once_with("movie", 77)
+        updated = await db.get_request(req.id)
+        assert updated is not None
+        assert updated.status == RequestStatus.PENDING
+        assert updated.arr_id == 77
     finally:
         await db.close()

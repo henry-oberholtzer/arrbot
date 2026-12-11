@@ -476,3 +476,49 @@ async def test_poster_url_persistence_and_legacy_schema_migration(tmp_path: Path
         fetched = await migrated_db.get_request(created.id)
         assert fetched is not None
         assert fetched.poster_url == "https://img/inception.jpg"
+
+
+async def test_find_active_requests_and_bulk_status_update(db: Database) -> None:
+    r1 = await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        status=RequestStatus.COMPLETED,
+    )
+    r2 = await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        status=RequestStatus.PENDING,
+    )
+    r3 = await db.create_request(
+        user_id=30,
+        username="carol",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        status=RequestStatus.CANCELLED,
+    )
+
+    all_active = await db.find_active_requests(media_type="movie", external_id=27205)
+    assert [r.id for r in all_active] == [r1.id, r2.id]
+
+    bob_active = await db.find_active_requests(
+        media_type="movie", external_id=27205, user_id=20
+    )
+    assert [r.id for r in bob_active] == [r2.id]
+
+    updated = await db.update_active_requests_status(
+        media_type="movie",
+        external_id=27205,
+        status=RequestStatus.DELETED,
+        from_statuses=(RequestStatus.COMPLETED,),
+    )
+    assert updated == 1
+    assert (await db.get_request(r1.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+    assert (await db.get_request(r2.id)).status == RequestStatus.PENDING  # type: ignore[union-attr]
+    assert (await db.get_request(r3.id)).status == RequestStatus.CANCELLED  # type: ignore[union-attr]

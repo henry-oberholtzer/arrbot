@@ -542,6 +542,25 @@ class ArrService:
             )
         return _normalize_library_item(normalized, added)
 
+    async def search_existing(self, media_type: str, arr_id: int) -> None:
+        """Trigger a search in Radarr or Sonarr for an existing library item."""
+        if arr_id <= 0:
+            raise ValueError("arr_id must be positive.")
+        service, client, _ = self._service_meta(media_type)
+        normalized = _validate_media_type(media_type)
+        if normalized == "movie":
+            await self._call(
+                service,
+                "search_existing",
+                lambda: client.command.execute("MoviesSearch", movieIds=[arr_id]),
+            )
+        else:
+            await self._call(
+                service,
+                "search_existing",
+                lambda: client.command.execute("SeriesSearch", seriesId=arr_id),
+            )
+
     async def delete_media(
         self,
         media_type: str,

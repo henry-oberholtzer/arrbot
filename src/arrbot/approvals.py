@@ -215,6 +215,42 @@ class ApprovalWorkflow:
     ) -> tuple[bool, str]:
         """Run the approved Radarr/Sonarr operation and update request tracking."""
         if approval.action_type == ApprovalActionType.REQUEST:
+            service_name = "Radarr" if approval.media_type == "movie" else "Sonarr"
+            dup = await self.arr.check_duplicate(
+                approval.media_type, approval.external_id
+            )
+            if dup.library_item is not None:
+                if dup.library_item.has_file:
+                    if approval.request_id is not None:
+                        await self.db.update_request_status(
+                            approval.request_id,
+                            RequestStatus.COMPLETED,
+                            arr_id=dup.library_item.arr_id,
+                        )
+                    return True, f"**{dup.library_item.title}** is already available in the library."
+
+                if dup.queue_item is None:
+                    try:
+                        await self.arr.search_existing(
+                            approval.media_type, dup.library_item.arr_id
+                        )
+                    except ArrServiceError as exc:
+                        if approval.request_id is not None:
+                            await self.db.update_request_status(
+                                approval.request_id, RequestStatus.FAILED
+                            )
+                        return False, f"Failed to search {exc.service}: {exc}"
+                    if approval.request_id is not None:
+                        await self.db.update_request_status(
+                            approval.request_id,
+                            RequestStatus.PENDING,
+                            arr_id=dup.library_item.arr_id,
+                        )
+                    return (
+                        True,
+                        f"Triggered search for **{dup.library_item.title}** on {service_name}.",
+                    )
+
             payload = await self._find_lookup_payload(approval)
             try:
                 added = await self.arr.add_media(approval.media_type, payload)
@@ -237,7 +273,6 @@ class ApprovalWorkflow:
                     RequestStatus.PENDING,
                     arr_id=added.arr_id,
                 )
-            service_name = "Radarr" if approval.media_type == "movie" else "Sonarr"
             return True, f"Submitted **{added.title}** to {service_name}."
 
         # ApprovalActionType.DELETE

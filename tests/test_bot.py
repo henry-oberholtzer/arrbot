@@ -126,6 +126,7 @@ def _make_mock_arr() -> SimpleNamespace:
         search=AsyncMock(return_value=[]),
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
+        search_existing=AsyncMock(),
         list_library=AsyncMock(return_value=[]),
         find_in_library=AsyncMock(return_value=None),
         delete_media=AsyncMock(),
@@ -1163,3 +1164,139 @@ async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(make_b
     await bot.handle_admin_user_requests_command(admin_inter)
     assert "delete_after" not in admin_inter.followup.send.await_args.kwargs
     admin_msg.delete.assert_not_awaited()
+
+
+async def test_completed_request_double_checked_against_arr_reconciles_stale_db(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(max_requests=1, max_gb=50.0)
+    stale = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        arr_id=5,
+        size_gb=12.0,
+        status=RequestStatus.COMPLETED,
+    )
+    item = MediaSearchResult(
+        media_type="movie",
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=12.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27205, "title": "Inception"},
+    )
+    # Not in Radarr library anymore (deleted externally)
+    arr.check_duplicate.return_value = DuplicateCheckResult()
+    arr.find_in_library.return_value = None
+    arr.add_media.return_value = LibraryItem(
+        media_type="movie",
+        arr_id=77,
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+    )
+
+    alice = _make_user(201, "alice")
+    inter = _make_interaction(alice)
+    await bot._on_request_selected(inter, media_type="movie", result=item)
+
+    arr.find_in_library.assert_awaited_once_with("movie", 27205)
+    arr.add_media.assert_awaited_once_with("movie", item, skip_duplicate_check=True)
+    stale_after = await db.get_request(stale.id)
+    assert stale_after is not None
+    assert stale_after.status == RequestStatus.DELETED
+    assert "Requested **Inception** successfully!" in inter.response.edit_message.await_args.kwargs["content"]
+
+    # If Radarr confirms it IS present with has_file=True, request is blocked and DB stays COMPLETED
+    arr.add_media.reset_mock()
+    arr.find_in_library.reset_mock()
+    completed = await db.create_request(
+        user_id=202,
+        username="bob",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        arr_id=77,
+        size_gb=12.0,
+        status=RequestStatus.COMPLETED,
+    )
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="movie",
+            arr_id=77,
+            external_id=27205,
+            title="Inception",
+            year=2010,
+            size_on_disk_gb=12.0,
+            monitored=True,
+            has_file=True,
+        )
+    )
+    inter2 = _make_interaction(_make_user(203, "carol"))
+    await bot._on_request_selected(inter2, media_type="movie", result=item)
+    assert "already in the library" in inter2.response.edit_message.await_args.kwargs["content"]
+    arr.add_media.assert_not_awaited()
+    assert (await db.get_request(completed.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
+
+
+async def test_existing_library_item_without_file_triggers_search_option_b(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot()
+    stale = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Dune",
+        external_id=438631,
+        arr_id=19,
+        size_gb=10.0,
+        status=RequestStatus.COMPLETED,
+    )
+    item = MediaSearchResult(
+        media_type="movie",
+        external_id=438631,
+        title="Dune",
+        year=2021,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=10.0,
+        in_library=True,
+        arr_id=19,
+        raw={"tmdbId": 438631, "title": "Dune"},
+    )
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="movie",
+            arr_id=19,
+            external_id=438631,
+            title="Dune",
+            year=2021,
+            size_on_disk_gb=0.0,
+            monitored=True,
+            has_file=False,
+        )
+    )
+
+    bob = _make_user(202, "bob")
+    inter = _make_interaction(bob)
+    await bot._on_request_selected(inter, media_type="movie", result=item)
+
+    arr.add_media.assert_not_awaited()
+    arr.search_existing.assert_awaited_once_with("movie", 19)
+    assert "Triggered search for **Dune**" in inter.response.edit_message.await_args.kwargs["content"]
+    assert (await db.get_request(stale.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+    bob_reqs = await db.list_requests(user_id=202)
+    assert len(bob_reqs) == 1
+    assert bob_reqs[0].arr_id == 19
+    assert bob_reqs[0].status == RequestStatus.PENDING

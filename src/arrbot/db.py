@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import aiosqlite
 
@@ -337,22 +337,54 @@ class Database:
             row = await cursor.fetchone()
         return _row_to_request(row) if row is not None else None
 
-    async def find_active_request(
-        self, *, media_type: str, external_id: int
-    ) -> MediaRequest | None:
-        """Return the latest active (non-terminal) request for a media item."""
-        conn = self._require_conn()
+    @staticmethod
+    def _active_request_where(
+        *,
+        media_type: str,
+        external_id: int,
+        user_id: int | None = None,
+        statuses: Sequence[RequestStatus] | None = None,
+    ) -> tuple[str, list[Any]]:
         normalized_type = _validate_media_type(media_type)
-        placeholders = ", ".join("?" for _ in ACTIVE_REQUEST_STATUSES)
+        target_statuses = tuple(statuses) if statuses is not None else ACTIVE_REQUEST_STATUSES
+        if not target_statuses:
+            raise ValueError("statuses cannot be empty.")
+        placeholders = ", ".join("?" for _ in target_statuses)
+        clauses = [
+            "media_type = ?",
+            "external_id = ?",
+            f"status IN ({placeholders})",
+        ]
         params: list[Any] = [
             normalized_type,
             external_id,
-            *(s.value for s in ACTIVE_REQUEST_STATUSES),
+            *(RequestStatus(s).value for s in target_statuses),
         ]
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        return " AND ".join(clauses), params
+
+    async def find_active_request(
+        self,
+        *,
+        media_type: str,
+        external_id: int,
+        user_id: int | None = None,
+        statuses: Sequence[RequestStatus] | None = None,
+    ) -> MediaRequest | None:
+        """Return the latest active (non-terminal) request for a media item."""
+        conn = self._require_conn()
+        where_sql, params = self._active_request_where(
+            media_type=media_type,
+            external_id=external_id,
+            user_id=user_id,
+            statuses=statuses,
+        )
         async with conn.execute(
             f"""
             SELECT * FROM media_requests
-            WHERE media_type = ? AND external_id = ? AND status IN ({placeholders})
+            WHERE {where_sql}
             ORDER BY created_at DESC, id DESC
             LIMIT 1
             """,
@@ -360,6 +392,58 @@ class Database:
         ) as cursor:
             row = await cursor.fetchone()
         return _row_to_request(row) if row is not None else None
+
+    async def find_active_requests(
+        self,
+        *,
+        media_type: str,
+        external_id: int,
+        user_id: int | None = None,
+        statuses: Sequence[RequestStatus] | None = None,
+    ) -> list[MediaRequest]:
+        """Return all active requests for a media item ordered oldest-first."""
+        conn = self._require_conn()
+        where_sql, params = self._active_request_where(
+            media_type=media_type,
+            external_id=external_id,
+            user_id=user_id,
+            statuses=statuses,
+        )
+        async with conn.execute(
+            f"""
+            SELECT * FROM media_requests
+            WHERE {where_sql}
+            ORDER BY created_at ASC, id ASC
+            """,
+            params,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_request(row) for row in rows]
+
+    async def update_active_requests_status(
+        self,
+        *,
+        media_type: str,
+        external_id: int,
+        status: RequestStatus | str,
+        from_statuses: Sequence[RequestStatus] | None = None,
+        updated_at: datetime | None = None,
+    ) -> int:
+        """Update status for all matching active requests on a media item."""
+        conn = self._require_conn()
+        resolved_status = RequestStatus(status)
+        timestamp = _format_dt(_utc_now(updated_at))
+        where_sql, where_params = self._active_request_where(
+            media_type=media_type,
+            external_id=external_id,
+            statuses=from_statuses,
+        )
+        cursor = await conn.execute(
+            f"UPDATE media_requests SET status = ?, updated_at = ? WHERE {where_sql}",
+            [resolved_status.value, timestamp, *where_params],
+        )
+        await conn.commit()
+        return cursor.rowcount
 
     async def list_requests(
         self,
