@@ -570,27 +570,54 @@ class Database:
         await conn.commit()
         return await self.get_approval(approval_id)
 
+    @staticmethod
+    def _normalize_window_days(window_days: int | None) -> int | None:
+        """Normalize quota window_days (-1 or None disables the rolling time cutoff)."""
+        if window_days is None or window_days == -1:
+            return None
+        if isinstance(window_days, bool) or window_days <= 0:
+            raise ValueError("window_days must be a positive integer or -1.")
+        return window_days
+
+    @classmethod
+    def _build_quota_filter(
+        cls,
+        *,
+        user_id: int | None,
+        window_days: int | None,
+        now: datetime | None,
+    ) -> tuple[str, list[Any], int | None]:
+        """Build the WHERE clause, bound params, and normalized window for quota queries."""
+        effective_window = cls._normalize_window_days(window_days)
+        excluded_placeholders = ", ".join("?" for _ in NON_QUOTA_STATUSES)
+        clauses: list[str] = []
+        params: list[Any] = []
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        if effective_window is not None:
+            cutoff = _format_dt(_utc_now(now) - timedelta(days=effective_window))
+            clauses.append("created_at >= ?")
+            params.append(cutoff)
+        clauses.append(f"status NOT IN ({excluded_placeholders})")
+        params.extend(s.value for s in NON_QUOTA_STATUSES)
+        return " AND ".join(clauses), params, effective_window
+
     async def get_user_quota_usage(
         self,
         user_id: int,
         *,
-        window_days: int,
+        window_days: int | None = None,
         now: datetime | None = None,
     ) -> UserQuotaUsage:
-        """Compute rolling-window request count and cumulative GB for one user.
+        """Compute request count and cumulative GB for one user.
 
-        Excludes rejected, cancelled, failed, and deleted requests from quota totals.
+        When window_days is -1 or None, counts all requests not in NON_QUOTA_STATUSES.
         """
-        if window_days <= 0:
-            raise ValueError("window_days must be positive.")
+        where_sql, params, effective_window = self._build_quota_filter(
+            user_id=user_id, window_days=window_days, now=now
+        )
         conn = self._require_conn()
-        cutoff = _format_dt(_utc_now(now) - timedelta(days=window_days))
-        excluded_placeholders = ", ".join("?" for _ in NON_QUOTA_STATUSES)
-        params: list[Any] = [
-            user_id,
-            cutoff,
-            *(s.value for s in NON_QUOTA_STATUSES),
-        ]
 
         async with conn.execute(
             f"""
@@ -598,9 +625,7 @@ class Database:
                 COUNT(*) AS request_count,
                 COALESCE(SUM(size_gb), 0.0) AS total_gb
             FROM media_requests
-            WHERE user_id = ?
-              AND created_at >= ?
-              AND status NOT IN ({excluded_placeholders})
+            WHERE {where_sql}
             """,
             params,
         ) as cursor:
@@ -611,34 +636,26 @@ class Database:
             user_id=user_id,
             request_count=int(row["request_count"]),
             total_gb=float(row["total_gb"]),
-            window_days=window_days,
+            window_days=effective_window,
         )
 
     async def get_oldest_counted_request(
         self,
         user_id: int,
         *,
-        window_days: int,
+        window_days: int | None = None,
         now: datetime | None = None,
     ) -> MediaRequest | None:
-        """Return the oldest request counting toward a user's rolling-window quota."""
-        if window_days <= 0:
-            raise ValueError("window_days must be positive.")
+        """Return the oldest request counting toward a user's quota."""
+        where_sql, params, _ = self._build_quota_filter(
+            user_id=user_id, window_days=window_days, now=now
+        )
         conn = self._require_conn()
-        cutoff = _format_dt(_utc_now(now) - timedelta(days=window_days))
-        excluded_placeholders = ", ".join("?" for _ in NON_QUOTA_STATUSES)
-        params: list[Any] = [
-            user_id,
-            cutoff,
-            *(s.value for s in NON_QUOTA_STATUSES),
-        ]
 
         async with conn.execute(
             f"""
             SELECT * FROM media_requests
-            WHERE user_id = ?
-              AND created_at >= ?
-              AND status NOT IN ({excluded_placeholders})
+            WHERE {where_sql}
             ORDER BY created_at ASC, id ASC
             LIMIT 1
             """,
@@ -654,17 +671,10 @@ class Database:
         now: datetime | None = None,
     ) -> list[UserQuotaUsage]:
         """Return per-user request counts and GB totals, optionally scoped to a window."""
-        if window_days is not None and window_days <= 0:
-            raise ValueError("window_days must be positive.")
+        where_sql, params, effective_window = self._build_quota_filter(
+            user_id=None, window_days=window_days, now=now
+        )
         conn = self._require_conn()
-        excluded_placeholders = ", ".join("?" for _ in NON_QUOTA_STATUSES)
-        clauses = [f"status NOT IN ({excluded_placeholders})"]
-        params: list[Any] = [s.value for s in NON_QUOTA_STATUSES]
-
-        if window_days is not None:
-            cutoff = _format_dt(_utc_now(now) - timedelta(days=window_days))
-            clauses.append("created_at >= ?")
-            params.append(cutoff)
 
         async with conn.execute(
             f"""
@@ -673,7 +683,7 @@ class Database:
                 COUNT(*) AS request_count,
                 COALESCE(SUM(size_gb), 0.0) AS total_gb
             FROM media_requests
-            WHERE {' AND '.join(clauses)}
+            WHERE {where_sql}
             GROUP BY user_id
             ORDER BY request_count DESC, total_gb DESC, user_id ASC
             """,
@@ -686,7 +696,7 @@ class Database:
                 user_id=int(row["user_id"]),
                 request_count=int(row["request_count"]),
                 total_gb=float(row["total_gb"]),
-                window_days=window_days,
+                window_days=effective_window,
             )
             for row in rows
         ]

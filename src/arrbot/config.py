@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 import os
 from pathlib import Path
 import shutil
@@ -99,11 +100,30 @@ class ApprovalsConfig:
 
 @dataclass(frozen=True, slots=True)
 class QuotasConfig:
-    """Rolling-window per-user request and storage limits."""
+    """Per-user request and storage limits, optionally scoped to a rolling window."""
 
     window_days: int = 7
-    max_gb_per_window: float | None = None
-    max_requests_per_window: int | None = None
+    max_gb: float | None = None
+    max_requests: int | None = None
+
+    @property
+    def effective_window_days(self) -> int | None:
+        """Return rolling window length in days, or None when windowing is disabled (-1)."""
+        return None if self.window_days == -1 else self.window_days
+
+    @property
+    def effective_max_gb(self) -> float | None:
+        """Return GB limit, or None when disabled (None or -1)."""
+        return None if self.max_gb is None or self.max_gb == -1 else self.max_gb
+
+    @property
+    def effective_max_requests(self) -> int | None:
+        """Return request-count limit, or None when disabled (None or -1)."""
+        return (
+            None
+            if self.max_requests is None or self.max_requests == -1
+            else self.max_requests
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,24 +299,46 @@ def _parse_approvals(table: dict[str, Any], discord: DiscordConfig) -> Approvals
     )
 
 
-def _parse_quotas(table: dict[str, Any]) -> QuotasConfig:
-    window_days = _optional_positive_int(table, "quotas", "window_days", default=7)
-    assert window_days is not None
+def _validate_positive_int_or_disabled(value: Any, path: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or (value <= 0 and value != -1):
+        raise ConfigError(f"{path} must be a positive integer or -1.")
+    return value
 
-    max_gb_per_window: float | None = None
-    if "max_gb_per_window" in table:
-        max_gb_per_window = _validate_positive_number(
-            table["max_gb_per_window"], "quotas.max_gb_per_window"
+
+def _validate_positive_number_or_disabled(value: Any, path: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or (value <= 0 and value != -1)
+    ):
+        raise ConfigError(f"{path} must be a positive number or -1.")
+    return float(value)
+
+
+def _parse_quotas(table: dict[str, Any]) -> QuotasConfig:
+    window_days = (
+        _validate_positive_int_or_disabled(table["window_days"], "quotas.window_days")
+        if "window_days" in table
+        else 7
+    )
+
+    max_gb: float | None = None
+    if "max_gb" in table:
+        max_gb = _validate_positive_number_or_disabled(
+            table["max_gb"], "quotas.max_gb"
         )
 
-    max_requests_per_window = _optional_positive_int(
-        table, "quotas", "max_requests_per_window"
-    )
+    max_requests: int | None = None
+    if "max_requests" in table:
+        max_requests = _validate_positive_int_or_disabled(
+            table["max_requests"], "quotas.max_requests"
+        )
 
     return QuotasConfig(
         window_days=window_days,
-        max_gb_per_window=max_gb_per_window,
-        max_requests_per_window=max_requests_per_window,
+        max_gb=max_gb,
+        max_requests=max_requests,
     )
 
 

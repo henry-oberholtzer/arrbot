@@ -67,9 +67,9 @@ def _make_config(
     if guild_id is not None:
         data["discord"]["guild_id"] = guild_id
     if max_requests is not None:
-        data["quotas"]["max_requests_per_window"] = max_requests
+        data["quotas"]["max_requests"] = max_requests
     if max_gb is not None:
-        data["quotas"]["max_gb_per_window"] = max_gb
+        data["quotas"]["max_gb"] = max_gb
     return parse_config(data)
 
 

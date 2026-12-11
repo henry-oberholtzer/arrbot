@@ -724,7 +724,7 @@ class ArrBot(commands.Bot):
         overview = await self.arr.get_status_overview()
         user_requests = await self.db.list_requests(user_id=interaction.user.id, limit=10)
         usage = await self.db.get_user_quota_usage(
-            interaction.user.id, window_days=self.config.quotas.window_days
+            interaction.user.id, window_days=self.config.quotas.effective_window_days
         )
 
         embed = discord.Embed(title="Media Status Overview", color=discord.Color.blurple())
@@ -785,7 +785,7 @@ class ArrBot(commands.Bot):
             + self._format_quota_footer(
                 request_count=usage.request_count,
                 total_gb=usage.total_gb,
-                window_days=self.config.quotas.window_days,
+                window_days=self.config.quotas.effective_window_days,
             )
         )
 
@@ -871,22 +871,26 @@ class ArrBot(commands.Bot):
         *,
         request_count: int,
         total_gb: float,
-        window_days: int,
+        window_days: int | None,
     ) -> str:
-        max_req = (
-            str(self.config.quotas.max_requests_per_window)
-            if self.config.quotas.max_requests_per_window is not None
-            else "∞"
+        max_requests = self.config.quotas.effective_max_requests
+        max_gb = self.config.quotas.effective_max_gb
+        req_part = (
+            f"{request_count}/{max_requests} requests"
+            if max_requests is not None
+            else f"{request_count} requests"
         )
-        max_gb = (
-            f"{self.config.quotas.max_gb_per_window:.1f} GB"
-            if self.config.quotas.max_gb_per_window is not None
-            else "∞"
+        gb_part = (
+            f"{total_gb:.1f}/{max_gb:.1f} GB"
+            if max_gb is not None
+            else f"{total_gb:.1f} GB"
         )
-        return (
-            f"{window_days}d quota: {request_count}/{max_req} requests • "
-            f"{total_gb:.1f}/{max_gb}"
+        prefix = (
+            f"{window_days}d quota"
+            if window_days is not None and window_days != -1
+            else "Quota"
         )
+        return f"{prefix}: {req_part} • {gb_part}"
 
     async def handle_my_requests_command(
         self, interaction: discord.Interaction, *, status: str | None = None
@@ -936,7 +940,7 @@ class ArrBot(commands.Bot):
             text=self._format_quota_footer(
                 request_count=summary.usage.request_count,
                 total_gb=summary.usage.total_gb,
-                window_days=self.config.quotas.window_days,
+                window_days=self.config.quotas.effective_window_days,
             )
         )
         await _send_interaction_message(interaction, embed=embed, ephemeral=True)
@@ -960,17 +964,22 @@ class ArrBot(commands.Bot):
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
 
+        effective_window = self.config.quotas.effective_window_days
         if target_user is not None:
             summary = await self.quotas.get_user_summary(target_user.id, limit=15)
             embed = discord.Embed(
                 title=f"Request Summary for {target_user}",
                 color=discord.Color.teal(),
             )
+            usage_label = (
+                "Rolling Window Usage" if effective_window is not None else "Active Quota Usage"
+            )
+            window_suffix = f" over {effective_window}d" if effective_window is not None else ""
             embed.add_field(
-                name="Rolling Window Usage",
+                name=usage_label,
                 value=(
                     f"{summary.usage.request_count} request(s), "
-                    f"{summary.usage.total_gb:.1f} GB over {self.config.quotas.window_days}d"
+                    f"{summary.usage.total_gb:.1f} GB{window_suffix}"
                 ),
                 inline=False,
             )
@@ -988,7 +997,11 @@ class ArrBot(commands.Bot):
             return
 
         totals = await self.quotas.get_all_users_summary(all_time=all_time)
-        scope = "All Time" if all_time else f"Last {self.config.quotas.window_days} Days"
+        scope = (
+            "All Time"
+            if (all_time or effective_window is None)
+            else f"Last {effective_window} Days"
+        )
         embed = discord.Embed(
             title=f"User Request Totals ({scope})",
             color=discord.Color.teal(),

@@ -43,14 +43,16 @@ class QuotaService:
 
     def _remaining(self, usage: UserQuotaUsage) -> tuple[int | None, float | None]:
         quotas = self._config.quotas
+        max_requests = quotas.effective_max_requests
+        max_gb = quotas.effective_max_gb
         rem_reqs = (
-            max(0, quotas.max_requests_per_window - usage.request_count)
-            if quotas.max_requests_per_window is not None
+            max(0, max_requests - usage.request_count)
+            if max_requests is not None
             else None
         )
         rem_gb = (
-            max(0.0, round(quotas.max_gb_per_window - usage.total_gb, 2))
-            if quotas.max_gb_per_window is not None
+            max(0.0, round(max_gb - usage.total_gb, 2))
+            if max_gb is not None
             else None
         )
         return rem_reqs, rem_gb
@@ -67,8 +69,11 @@ class QuotaService:
             raise ValueError("additional_gb cannot be negative.")
 
         quotas = self._config.quotas
+        window = quotas.effective_window_days
+        max_requests = quotas.effective_max_requests
+        max_gb = quotas.effective_max_gb
         usage = await self._db.get_user_quota_usage(
-            user.id, window_days=quotas.window_days, now=now
+            user.id, window_days=window, now=now
         )
         rem_reqs, rem_gb = self._remaining(usage)
 
@@ -83,15 +88,16 @@ class QuotaService:
             )
 
         if (
-            quotas.max_requests_per_window is not None
-            and usage.request_count + 1 > quotas.max_requests_per_window
+            max_requests is not None
+            and usage.request_count + 1 > max_requests
         ):
+            scope = f"requests in the last {window} days" if window is not None else "active requests"
             return QuotaDecision(
                 allowed=False,
                 bypassed=False,
                 reason=(
-                    f"Request limit reached: {usage.request_count}/{quotas.max_requests_per_window} "
-                    f"requests in the last {quotas.window_days} days."
+                    f"Request limit reached: {usage.request_count}/{max_requests} "
+                    f"{scope}."
                 ),
                 usage=usage,
                 remaining_requests=0,
@@ -99,18 +105,19 @@ class QuotaService:
                 violation_type="max_requests",
             )
 
-        if quotas.max_gb_per_window is not None:
+        if max_gb is not None:
             projected_gb = round(usage.total_gb + additional_gb, 6)
-            limit_gb = round(quotas.max_gb_per_window, 6)
+            limit_gb = round(max_gb, 6)
             already_at_or_over = round(usage.total_gb, 6) >= limit_gb
             if already_at_or_over or projected_gb > limit_gb:
+                scope = f" over {window} days" if window is not None else ""
                 return QuotaDecision(
                     allowed=False,
                     bypassed=False,
                     reason=(
                         f"Storage quota exceeded: {usage.total_gb:.1f} GB used + "
-                        f"{additional_gb:.1f} GB > {quotas.max_gb_per_window:.1f} GB limit "
-                        f"over {quotas.window_days} days."
+                        f"{additional_gb:.1f} GB > {max_gb:.1f} GB limit"
+                        f"{scope}."
                     ),
                     usage=usage,
                     remaining_requests=rem_reqs,
@@ -133,9 +140,9 @@ class QuotaService:
         *,
         now: datetime | None = None,
     ) -> MediaRequest | None:
-        """Return the user's oldest request counting toward their rolling quota."""
+        """Return the user's oldest request counting toward their quota."""
         return await self._db.get_oldest_counted_request(
-            user_id, window_days=self._config.quotas.window_days, now=now
+            user_id, window_days=self._config.quotas.effective_window_days, now=now
         )
 
     async def get_user_summary(
@@ -146,9 +153,9 @@ class QuotaService:
         limit: int = 15,
         now: datetime | None = None,
     ) -> UserTrackingSummary:
-        """Return rolling-window quota usage and recent requests for one user."""
+        """Return quota usage and recent requests for one user."""
         usage = await self._db.get_user_quota_usage(
-            user_id, window_days=self._config.quotas.window_days, now=now
+            user_id, window_days=self._config.quotas.effective_window_days, now=now
         )
         requests = await self._db.list_requests(
             user_id=user_id, status=status, limit=limit
@@ -168,5 +175,5 @@ class QuotaService:
         now: datetime | None = None,
     ) -> list[UserQuotaUsage]:
         """Return aggregated request counts and GB totals across all users."""
-        window = None if all_time else self._config.quotas.window_days
+        window = None if all_time else self._config.quotas.effective_window_days
         return await self._db.get_all_user_request_counts(window_days=window, now=now)

@@ -301,6 +301,18 @@ async def test_rolling_window_quota_and_user_counts(db: Database) -> None:
         (20, 1, pytest.approx(30.0)),
     ]
 
+    # window_days=-1 disables the rolling time cutoff just like None
+    alice_disabled = await db.get_user_quota_usage(10, window_days=-1, now=now)
+    assert alice_disabled.request_count == 3
+    assert alice_disabled.total_gb == pytest.approx(75.5)
+    assert alice_disabled.window_days is None
+
+    disabled_counts = await db.get_all_user_request_counts(window_days=-1, now=now)
+    assert [(u.user_id, u.request_count, u.total_gb, u.window_days) for u in disabled_counts] == [
+        (10, 3, pytest.approx(75.5), None),
+        (20, 1, pytest.approx(30.0), None),
+    ]
+
 
 async def test_validation_errors(db: Database) -> None:
     with pytest.raises(ValueError, match="media_type"):
@@ -324,6 +336,9 @@ async def test_validation_errors(db: Database) -> None:
 
     with pytest.raises(ValueError, match="window_days"):
         await db.get_user_quota_usage(1, window_days=0)
+
+    with pytest.raises(ValueError, match="window_days"):
+        await db.get_user_quota_usage(1, window_days=-2)
 
     with pytest.raises(ValueError, match="limit"):
         await db.list_requests(limit=0)
@@ -399,5 +414,13 @@ async def test_get_oldest_counted_request(db: Database) -> None:
     found = await db.get_oldest_counted_request(10, window_days=7, now=now)
     assert found == oldest_counted
 
+    # With window_days=-1, even requests older than 7 days are included (while excluded statuses remain ignored)
+    found_no_window = await db.get_oldest_counted_request(10, window_days=-1, now=now)
+    assert found_no_window is not None
+    assert found_no_window.title == "Expired"
+
     with pytest.raises(ValueError, match="window_days"):
         await db.get_oldest_counted_request(10, window_days=0)
+
+    with pytest.raises(ValueError, match="window_days"):
+        await db.get_oldest_counted_request(10, window_days=-2)

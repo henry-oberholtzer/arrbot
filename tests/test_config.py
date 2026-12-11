@@ -52,8 +52,8 @@ def test_load_example_config_succeeds() -> None:
     assert cfg.approvals.require_for_requests is False
     assert cfg.approvals.require_for_deletions is True
     assert cfg.quotas.window_days == 7
-    assert cfg.quotas.max_gb_per_window == 100.0
-    assert cfg.quotas.max_requests_per_window == 10
+    assert cfg.quotas.max_gb == 100.0
+    assert cfg.quotas.max_requests == 10
     assert cfg.database.path == str(example_path.parent / "arrbot.db")
     assert cfg.logging.level == "INFO"
     assert cfg.logging.file is None
@@ -98,8 +98,8 @@ level = "debug"
     assert cfg.approvals.require_for_requests is False
     assert cfg.approvals.require_for_deletions is False
     assert cfg.quotas.window_days == 7
-    assert cfg.quotas.max_gb_per_window is None
-    assert cfg.quotas.max_requests_per_window is None
+    assert cfg.quotas.max_gb is None
+    assert cfg.quotas.max_requests is None
     assert cfg.database.path == str(tmp_path / "arrbot.db")
     assert cfg.logging.level == "DEBUG"
     assert cfg.logging.file is None
@@ -162,8 +162,14 @@ def test_missing_required_key_raises(section: str, key: str) -> None:
         (lambda d: d["sonarr"].update({"timeout_seconds": -1}), "timeout_seconds"),
         (lambda d: d.update({"approvals": {"require_for_requests": "yes"}}), "require_for_requests"),
         (lambda d: d.update({"quotas": {"window_days": 0}}), "quotas\\.window_days"),
-        (lambda d: d.update({"quotas": {"max_gb_per_window": False}}), "max_gb_per_window"),
-        (lambda d: d.update({"quotas": {"max_requests_per_window": 0}}), "max_requests_per_window"),
+        (lambda d: d.update({"quotas": {"window_days": -2}}), "quotas\\.window_days"),
+        (lambda d: d.update({"quotas": {"window_days": True}}), "quotas\\.window_days"),
+        (lambda d: d.update({"quotas": {"max_gb": False}}), "quotas\\.max_gb"),
+        (lambda d: d.update({"quotas": {"max_gb": 0}}), "quotas\\.max_gb"),
+        (lambda d: d.update({"quotas": {"max_gb": -0.5}}), "quotas\\.max_gb"),
+        (lambda d: d.update({"quotas": {"max_requests": 0}}), "quotas\\.max_requests"),
+        (lambda d: d.update({"quotas": {"max_requests": -2}}), "quotas\\.max_requests"),
+        (lambda d: d.update({"quotas": {"max_requests": True}}), "quotas\\.max_requests"),
         (lambda d: d.update({"database": {"path": ""}}), "database\\.path"),
         (lambda d: d.update({"logging": {"level": "TRACE"}}), "logging\\.level"),
         (lambda d: d.update({"polling": {"interval_seconds": -10}}), "interval_seconds"),
@@ -196,6 +202,36 @@ def test_approvals_succeed_with_admin_role_only() -> None:
     assert cfg.approvals.require_for_requests is True
     assert cfg.approvals.require_for_deletions is True
     assert cfg.discord.admin_role_ids == (987654321,)
+
+
+def test_quotas_window_days_minus_one_disables_rolling_window() -> None:
+    data = _minimal_valid_data()
+    data["quotas"] = {"window_days": -1, "max_requests": 5}
+
+    cfg = parse_config(data)
+
+    assert cfg.quotas.window_days == -1
+    assert cfg.quotas.effective_window_days is None
+    assert cfg.quotas.effective_max_requests == 5
+    assert cfg.quotas.effective_max_gb is None
+
+
+def test_quotas_minus_one_disables_limits_and_no_aliasing() -> None:
+    data = _minimal_valid_data()
+    data["quotas"] = {
+        "window_days": 7,
+        "max_gb": -1,
+        "max_requests": -1,
+        "max_gb_per_window": 50.0,
+        "max_requests_per_window": 2,
+    }
+
+    cfg = parse_config(data)
+
+    assert cfg.quotas.max_gb == -1.0
+    assert cfg.quotas.max_requests == -1
+    assert cfg.quotas.effective_max_gb is None
+    assert cfg.quotas.effective_max_requests is None
 
 
 def test_database_path_relative_absolute_and_memory(tmp_path: Path) -> None:
@@ -370,3 +406,5 @@ def test_cli_main_missing_example_config_returns_error(
     exit_code = main([])
 
     assert exit_code == 1
+    captured = capsys.readouterr()
+    assert "example configuration file not found" in captured.out.lower()
