@@ -22,7 +22,7 @@ from arrbot.config import parse_config
 def _test_config():
     return parse_config(
         {
-            "discord": {"token": "token"},
+            "discord": {"token": "token", "application_id": 1234567890},
             "radarr": {
                 "url": "http://radarr.local:7878",
                 "api_key": "r-key",
@@ -100,7 +100,7 @@ def test_parse_arr_url_rejects_invalid() -> None:
 async def test_arr_service_builds_clients_for_subfolder_urls() -> None:
     cfg = parse_config(
         {
-            "discord": {"token": "token"},
+            "discord": {"token": "token", "application_id": 1234567890},
             "radarr": {
                 "url": "https://example.com/radarr/",
                 "api_key": "r-key",

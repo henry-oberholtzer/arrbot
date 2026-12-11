@@ -73,6 +73,7 @@ class DiscordConfig:
     """Discord bot credentials, channels, and admin identifiers."""
 
     token: str
+    application_id: int
     guild_id: int | None = None
     notification_channel_id: int | None = None
     admin_user_ids: tuple[int, ...] = ()
@@ -210,6 +211,13 @@ def _validate_positive_number(value: Any, path: str) -> float:
     return float(value)
 
 
+def _require_positive_int(table: dict[str, Any], section: str, key: str) -> int:
+    """Return a required positive integer value from a TOML table."""
+    if key not in table:
+        raise ConfigError(f"Missing required config key: {section}.{key}")
+    return _validate_positive_int(table[key], f"{section}.{key}")
+
+
 def _optional_positive_int(
     table: dict[str, Any], section: str, key: str, default: int | None = None
 ) -> int | None:
@@ -247,6 +255,7 @@ def _validate_http_url(value: Any, path: str) -> str:
 def _parse_discord(table: dict[str, Any]) -> DiscordConfig:
     return DiscordConfig(
         token=_require_non_empty_str(table, "discord", "token"),
+        application_id=_require_positive_int(table, "discord", "application_id"),
         guild_id=_optional_positive_int(table, "discord", "guild_id"),
         notification_channel_id=_optional_positive_int(
             table, "discord", "notification_channel_id"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import inspect
 from typing import Any
 
 import discord
@@ -34,6 +35,28 @@ from arrbot.views import (
 
 ApprovalDispatcher = Callable[[PendingApproval], Awaitable[None]]
 
+REQUIRED_BOT_PERMISSIONS = discord.Permissions(
+    view_channel=True,
+    send_messages=True,
+    embed_links=True,
+    use_application_commands=True,
+)
+
+
+class DiscordConnectionError(RuntimeError):
+    """Raised when startup Discord connection or application verification fails."""
+
+
+def build_invite_url(application_id: int, *, guild_id: int | None = None) -> str:
+    """Build the Discord OAuth2 invite URL with the permissions arrbot requires."""
+    guild = discord.Object(id=guild_id) if guild_id is not None else discord.utils.MISSING
+    return discord.utils.oauth_url(
+        application_id,
+        permissions=REQUIRED_BOT_PERMISSIONS,
+        guild=guild,
+        scopes=("bot", "applications.commands"),
+    )
+
 INCOMPLETE_REQUEST_STATUSES = frozenset(
     {
         RequestStatus.PENDING_APPROVAL,
@@ -42,6 +65,16 @@ INCOMPLETE_REQUEST_STATUSES = frozenset(
         RequestStatus.DOWNLOADING,
     }
 )
+REQUEST_DISMISS_AFTER_SECONDS = 10.0
+
+
+async def _schedule_message_delete(msg: Any, delay: float | None) -> None:
+    """Schedule deletion of a followup message when a coroutine delete method exists."""
+    if delay is None or msg is None:
+        return
+    delete_fn = getattr(msg, "delete", None)
+    if inspect.iscoroutinefunction(delete_fn):
+        await delete_fn(delay=delay)
 
 
 async def _send_interaction_message(
@@ -51,7 +84,8 @@ async def _send_interaction_message(
     embed: discord.Embed | None = None,
     view: discord.ui.View | None = None,
     ephemeral: bool = True,
-) -> None:
+    delete_after: float | None = None,
+) -> Any:
     """Send or follow up on an interaction safely regardless of response state."""
     kwargs: dict[str, Any] = {"ephemeral": ephemeral}
     if content is not None:
@@ -62,9 +96,13 @@ async def _send_interaction_message(
         kwargs["view"] = view
 
     if interaction.response.is_done():
-        await interaction.followup.send(**kwargs)
-    else:
-        await interaction.response.send_message(**kwargs)
+        msg = await interaction.followup.send(**kwargs)
+        await _schedule_message_delete(msg, delete_after)
+        return msg
+
+    if delete_after is not None:
+        kwargs["delete_after"] = delete_after
+    return await interaction.response.send_message(**kwargs)
 
 
 async def _edit_or_send(
@@ -72,12 +110,17 @@ async def _edit_or_send(
     content: str,
     *,
     view: discord.ui.View | None = None,
+    delete_after: float | None = None,
 ) -> None:
     """Update the interactive message when responding to a component callback."""
     if not interaction.response.is_done():
-        await interaction.response.edit_message(content=content, view=view)
+        kwargs: dict[str, Any] = {"content": content, "view": view}
+        if delete_after is not None:
+            kwargs["delete_after"] = delete_after
+        await interaction.response.edit_message(**kwargs)
     else:
-        await interaction.followup.send(content, ephemeral=True)
+        msg = await interaction.followup.send(content, ephemeral=True)
+        await _schedule_message_delete(msg, delete_after)
 
 
 class ArrBot(commands.Bot):
@@ -95,6 +138,7 @@ class ArrBot(commands.Bot):
         super().__init__(
             command_prefix="!",
             intents=intents or discord.Intents.default(),
+            application_id=config.discord.application_id,
         )
         self.config = config
         self.db = db or Database(config.database.path)
@@ -109,7 +153,16 @@ class ArrBot(commands.Bot):
         self.approval_dispatcher = approval_dispatcher or self.approvals.dispatch
         self._log = get_logger("bot")
         self._commands_registered = False
+        self._pending_guild_sync = False
+        self._startup_logged = False
         self.register_commands()
+
+    def get_invite_url(self) -> str:
+        """Return the OAuth2 invite URL for this bot's configured application and guild."""
+        return build_invite_url(
+            self.config.discord.application_id,
+            guild_id=self.config.discord.guild_id,
+        )
 
     def register_commands(self) -> None:
         """Register slash command groups, commands, and global error handler once."""
@@ -127,9 +180,9 @@ class ArrBot(commands.Bot):
         async def request_tv(interaction: discord.Interaction, name: str) -> None:
             await self.handle_request_command(interaction, media_type="tv", name=name)
 
-        @request_group.command(name="movies", description="Request a movie on Radarr")
+        @request_group.command(name="movie", description="Request a movie on Radarr")
         @app_commands.describe(name="Movie title to search for")
-        async def request_movies(interaction: discord.Interaction, name: str) -> None:
+        async def request_movie(interaction: discord.Interaction, name: str) -> None:
             await self.handle_request_command(interaction, media_type="movie", name=name)
 
         @request_group.command(
@@ -195,22 +248,111 @@ class ArrBot(commands.Bot):
         self.tree.add_command(requests_group)
         self.tree.on_error = self.on_app_command_error
 
+    async def _sync_guild_commands(self, guild: discord.abc.Snowflake) -> None:
+        """Copy global slash commands to a specific guild and sync immediately."""
+        self.tree.copy_global_to(guild=guild)
+        await self.tree.sync(guild=guild)
+        self._pending_guild_sync = False
+        self._log.info("Synced slash commands to guild_id=%s", guild.id)
+
+    def _warn_missing_channel_permissions(self, guild: discord.Guild) -> None:
+        """Log a warning if the notification channel is missing or lacks send/embed rights."""
+        channel_id = self.config.discord.notification_channel_id
+        if channel_id is None:
+            return
+        channel = guild.get_channel(channel_id)
+        if channel is None:
+            self._log.warning(
+                "Configured notification_channel_id=%s was not found in guild_id=%s.",
+                channel_id,
+                guild.id,
+            )
+            return
+        me = getattr(guild, "me", None)
+        if me is None:
+            return
+        perms = channel.permissions_for(me)
+        missing = [
+            name
+            for name in ("view_channel", "send_messages", "embed_links")
+            if not getattr(perms, name, False)
+        ]
+        if missing:
+            self._log.warning(
+                "Bot is missing permissions in notification_channel_id=%s: %s",
+                channel_id,
+                ", ".join(missing),
+            )
+
     async def setup_hook(self) -> None:
-        """Initialize persistence, restore approval views, and sync slash commands."""
+        """Verify Discord app connection, initialize persistence, and sync slash commands."""
+        if self.application is not None:
+            if self.application.id != self.config.discord.application_id:
+                raise DiscordConnectionError(
+                    f"Configured discord.application_id ({self.config.discord.application_id}) "
+                    f"does not match bot token application ID ({self.application.id})."
+                )
+            await self.http.get_bot_gateway()
+
         await self.db.initialize()
         await self.approvals.restore_pending_views()
         if self.config.discord.guild_id is not None:
             guild = discord.Object(id=self.config.discord.guild_id)
-            self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
-            self._log.info("Synced slash commands to guild_id=%s", guild.id)
+            try:
+                await self._sync_guild_commands(guild)
+            except discord.Forbidden:
+                self._pending_guild_sync = True
+                self._log.warning(
+                    "Cannot sync slash commands to guild_id=%s yet because the bot is not in that server.",
+                    guild.id,
+                )
         else:
             await self.tree.sync()
             self._log.info("Synced global slash commands")
 
     async def on_ready(self) -> None:
-        """Start background polling once connected to Discord."""
+        """Start background polling and log connection & invite details once connected."""
         self.poller.start()
+        if self._startup_logged:
+            return
+        self._startup_logged = True
+
+        invite_url = self.get_invite_url()
+        self._log.info(
+            "Connected to Discord as %s (application_id=%s, guilds=%d)",
+            self.user or "unknown",
+            self.config.discord.application_id,
+            len(self.guilds),
+        )
+        self._log.info("Discord OAuth2 invite URL: %s", invite_url)
+
+        guild_id = self.config.discord.guild_id
+        if guild_id is not None:
+            guild = self.get_guild(guild_id)
+            if guild is None:
+                self._log.warning(
+                    "Bot is not currently a member of configured guild_id=%s. "
+                    "Invite it using the OAuth2 URL above.",
+                    guild_id,
+                )
+            else:
+                if self._pending_guild_sync:
+                    await self._sync_guild_commands(guild)
+                self._warn_missing_channel_permissions(guild)
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        """Sync guild slash commands automatically when joining the configured server."""
+        self._log.info("Joined Discord guild %r (id=%s)", guild.name, guild.id)
+        if self.config.discord.guild_id == guild.id and self._pending_guild_sync:
+            try:
+                await self._sync_guild_commands(guild)
+            except discord.DiscordException as exc:
+                log_api_error(
+                    service="discord",
+                    operation="sync_guild_commands",
+                    error=exc,
+                    context=f"guild_id={guild.id}",
+                )
 
     async def close(self) -> None:
         """Gracefully stop background tasks and close external clients and DB."""
@@ -259,14 +401,33 @@ class ArrBot(commands.Bot):
         decision = await self.quotas.evaluate_request(user, additional_gb=additional_gb)
         return None if decision.allowed else decision.reason
 
+    async def _enforce_request_channel(self, interaction: discord.Interaction) -> bool:
+        """Restrict /request commands to notification_channel_id when configured."""
+        channel_id = self.config.discord.notification_channel_id
+        if channel_id is None or getattr(interaction, "channel_id", None) == channel_id:
+            return True
+        await _send_interaction_message(
+            interaction,
+            f"Requests can only be made in <#{channel_id}>.",
+            ephemeral=True,
+            delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+        )
+        return False
+
     async def handle_request_command(
         self, interaction: discord.Interaction, *, media_type: str, name: str
     ) -> None:
         """Search Radarr/Sonarr and present an interactive selection menu."""
+        if not await self._enforce_request_channel(interaction):
+            return
+
         query = name.strip()
         if not query:
             await _send_interaction_message(
-                interaction, "Please provide a non-empty title to search.", ephemeral=True
+                interaction,
+                "Please provide a non-empty title to search.",
+                ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
@@ -279,6 +440,7 @@ class ArrBot(commands.Bot):
                 interaction,
                 f"No {media_type} results found matching **{query}**.",
                 ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
@@ -795,6 +957,9 @@ class ArrBot(commands.Bot):
         self, interaction: discord.Interaction
     ) -> None:
         """Allow users (or admins) to cancel/remove incomplete requests."""
+        if not await self._enforce_request_channel(interaction):
+            return
+
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
 

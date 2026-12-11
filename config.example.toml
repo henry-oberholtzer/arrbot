@@ -4,9 +4,10 @@
 
 [discord]
 token = "YOUR_DISCORD_BOT_TOKEN"
+application_id = 123456789012345678
 # Optional: restrict slash command sync to a single guild for instant updates
 guild_id = 123456789012345678
-# Optional: channel for download completion notifications and approval prompts
+# Optional: channel for requests, download completion notifications, and approval prompts
 notification_channel_id = 123456789012345678
 admin_user_ids = [111111111111111111]
 admin_role_ids = []

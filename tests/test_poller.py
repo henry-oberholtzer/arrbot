@@ -30,6 +30,7 @@ def _make_config(
 ):
     discord_cfg: dict = {
         "token": "discord-token",
+        "application_id": 1234567890,
         "admin_user_ids": [100],
     }
     if notification_channel_id is not None:

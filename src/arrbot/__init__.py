@@ -6,14 +6,17 @@ import argparse
 from pathlib import Path
 from typing import Sequence
 
-from arrbot.bot import ArrBot
+import aiohttp
+import discord
+
+from arrbot.bot import ArrBot, DiscordConnectionError
 from arrbot.config import (
     ConfigError,
     create_default_config,
     default_config_path,
     load_config,
 )
-from arrbot.logger import get_logger, setup_logging
+from arrbot.logger import get_logger, log_api_error, setup_logging
 
 __version__ = "0.1.0"
 
@@ -50,5 +53,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     get_logger("cli").info("Starting arrbot using config=%s", config_path)
 
     bot = ArrBot(config)
-    bot.run(config.discord.token, log_handler=None)
+    try:
+        bot.run(config.discord.token, log_handler=None)
+    except (
+        DiscordConnectionError,
+        discord.DiscordException,
+        aiohttp.ClientError,
+        OSError,
+    ) as exc:
+        log_api_error(service="discord", operation="connect", error=exc)
+        print(f"Discord connection error: {exc}")
+        return 1
     return 0

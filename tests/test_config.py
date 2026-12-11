@@ -1,9 +1,11 @@
 """Unit tests for TOML configuration loading and validation."""
 
 from pathlib import Path
+import discord
 import pytest
 
 from arrbot import main
+from arrbot.bot import DiscordConnectionError
 from arrbot.config import (
     AppConfig,
     ConfigError,
@@ -19,6 +21,7 @@ def _minimal_valid_data() -> dict:
     return {
         "discord": {
             "token": "bot-token-123",
+            "application_id": 123456789012345678,
         },
         "radarr": {
             "url": "http://localhost:7878/",
@@ -40,6 +43,7 @@ def test_load_example_config_succeeds() -> None:
 
     assert isinstance(cfg, AppConfig)
     assert cfg.discord.token == "YOUR_DISCORD_BOT_TOKEN"
+    assert cfg.discord.application_id == 123456789012345678
     assert cfg.discord.guild_id == 123456789012345678
     assert cfg.discord.notification_channel_id == 123456789012345678
     assert cfg.discord.admin_user_ids == (111111111111111111,)
@@ -67,6 +71,7 @@ def test_minimal_config_applies_defaults_and_normalizes(tmp_path: Path) -> None:
         """
 [discord]
 token = "  my-token  "
+application_id = 987654321098765432
 
 [radarr]
 url = "http://localhost:7878/"
@@ -87,6 +92,7 @@ level = "debug"
     cfg = load_config(config_file)
 
     assert cfg.discord.token == "my-token"
+    assert cfg.discord.application_id == 987654321098765432
     assert cfg.discord.guild_id is None
     assert cfg.discord.notification_channel_id is None
     assert cfg.discord.admin_user_ids == ()
@@ -132,6 +138,7 @@ def test_missing_required_section_raises(section: str) -> None:
     ("section", "key"),
     [
         ("discord", "token"),
+        ("discord", "application_id"),
         ("radarr", "url"),
         ("radarr", "api_key"),
         ("radarr", "root_folder"),
@@ -152,6 +159,9 @@ def test_missing_required_key_raises(section: str, key: str) -> None:
     ("mutator", "expected_match"),
     [
         (lambda d: d["discord"].update({"token": "   "}), "discord\\.token"),
+        (lambda d: d["discord"].update({"application_id": 0}), "discord\\.application_id"),
+        (lambda d: d["discord"].update({"application_id": "abc"}), "discord\\.application_id"),
+        (lambda d: d["discord"].update({"application_id": True}), "discord\\.application_id"),
         (lambda d: d["discord"].update({"guild_id": 0}), "discord\\.guild_id"),
         (lambda d: d["discord"].update({"guild_id": True}), "discord\\.guild_id"),
         (lambda d: d["discord"].update({"admin_user_ids": "123"}), "admin_user_ids"),
@@ -243,6 +253,7 @@ def test_database_path_relative_absolute_and_memory(tmp_path: Path) -> None:
     base_toml = """
 [discord]
 token = "tok"
+application_id = 1234567890
 
 [radarr]
 url = "http://localhost:7878"
@@ -288,6 +299,7 @@ def test_default_config_and_db_paths_linux(
         """
 [discord]
 token = "tok"
+application_id = 1234567890
 
 [radarr]
 url = "http://localhost:7878"
@@ -359,6 +371,7 @@ def test_cli_main_loads_existing_default_config(
     cfg_text = """
 [discord]
 token = "real-token"
+application_id = 1234567890
 
 [radarr]
 url = "http://localhost:7878"
@@ -408,3 +421,54 @@ def test_cli_main_missing_example_config_returns_error(
     assert exit_code == 1
     captured = capsys.readouterr()
     assert "example configuration file not found" in captured.out.lower()
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        discord.LoginFailure("Improper token has been passed."),
+        DiscordConnectionError("application_id mismatch"),
+        OSError("Network is unreachable"),
+    ],
+)
+def test_cli_main_exits_nonzero_on_discord_connection_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exc: Exception,
+) -> None:
+    """Startup Discord connection failures should log, print an error, and exit 1."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        """
+[discord]
+token = "bad-token"
+application_id = 1234567890
+
+[radarr]
+url = "http://localhost:7878"
+api_key = "rkey"
+root_folder = "/movies"
+
+[sonarr]
+url = "http://localhost:8989"
+api_key = "skey"
+root_folder = "/tv"
+""".strip(),
+        encoding="utf-8",
+    )
+
+    class _FailingBot:
+        def __init__(self, config: AppConfig) -> None:
+            self._config = config
+
+        def run(self, token: str, *, log_handler=None) -> None:
+            raise exc
+
+    monkeypatch.setattr("arrbot.ArrBot", _FailingBot)
+
+    exit_code = main(["--config", str(cfg_path)])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert "discord connection error" in captured.out.lower()

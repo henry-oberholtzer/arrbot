@@ -34,6 +34,7 @@ def _make_config(
         {
             "discord": {
                 "token": "discord-token",
+                "application_id": 1234567890,
                 "admin_user_ids": [100],
                 "admin_role_ids": [500],
             },

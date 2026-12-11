@@ -30,6 +30,7 @@ from arrbot.db import (
 def _make_config(tmp_path: Path, *, notification_channel_id: int | None = 8888):
     discord_cfg: dict = {
         "token": "discord-token",
+        "application_id": 1234567890,
         "guild_id": 999,
         "admin_user_ids": [100],
         "admin_role_ids": [500],

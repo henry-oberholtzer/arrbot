@@ -7,7 +7,7 @@ Discord bot for requesting and managing media on your "arr" stack.
 - Request TV series (Sonarr) and movies (Radarr):
 ```
 /request tv <name>
-/request movies <name>
+/request movie <name>
 ```
 - Delete TV series (Sonarr) and movies (Radarr):
 ```
@@ -38,7 +38,7 @@ Discord bot for requesting and managing media on your "arr" stack.
 - Python 3.12 or newer
 - [`uv`](https://docs.astral.sh/uv/) (recommended) or `pip`
 - Running Radarr and Sonarr instances with API access
-- A Discord bot application and token (with the `bot` and `applications.commands` scopes)
+- A Discord bot application ID and token (from the Discord Developer Portal, with the `bot` and `applications.commands` scopes)
 
 ## Installation
 
@@ -70,8 +70,9 @@ cp config.example.toml ~/.config/arrbot/config.toml
 
 - **`[discord]`** (required):
   - `token`: Your Discord bot token.
+  - `application_id`: Your Discord application ID (numeric snowflake from the Discord Developer Portal).
   - `guild_id` *(optional)*: Discord server ID for instant guild-scoped slash command syncing (omit to sync globally).
-  - `notification_channel_id` *(optional)*: Channel ID for download completion notifications and admin approval prompts.
+  - `notification_channel_id` *(optional)*: Channel ID for `/request` commands (restricts `/request` to this channel when set), download completion notifications, and admin approval prompts.
   - `admin_user_ids` *(optional)*: List of Discord user IDs with admin permissions.
   - `admin_role_ids` *(optional)*: List of Discord role IDs with admin permissions.
 - **`[radarr]`** and **`[sonarr]`** (required):
@@ -102,6 +103,8 @@ Start the bot using the default configuration file (`~/.config/arrbot/config.tom
 ```bash
 uv run arrbot
 ```
+
+On startup, `arrbot` verifies its connection to Discord and `application_id`, exiting if the connection fails. Once connected, it logs the OAuth2 Discord invite URL with the required permissions (`View Channel`, `Send Messages`, `Embed Links`, `Use Application Commands`) and scopes (`bot`, `applications.commands`) so you can add the bot to your server.
 
 Or specify a custom config path (the default database location will be alongside that file):
 ```bash
