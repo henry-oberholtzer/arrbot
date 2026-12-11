@@ -96,7 +96,7 @@ def _make_mock_arr() -> SimpleNamespace:
         search=AsyncMock(return_value=[]),
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
-        tag_movie_requester=AsyncMock(),
+        tag_requester=AsyncMock(),
         request_series_season=AsyncMock(),
         search_existing=AsyncMock(),
         find_in_library=AsyncMock(return_value=None),
@@ -641,7 +641,7 @@ async def test_approve_second_user_request_for_existing_item_searches_without_er
         await view.approve_button.callback(admin_inter)
 
         arr.add_media.assert_not_awaited()
-        arr.tag_movie_requester.assert_awaited_once_with(77, 202)
+        arr.tag_requester.assert_awaited_once_with("movie", 77, 202)
         arr.search_existing.assert_awaited_once_with("movie", 77)
         updated = await db.get_request(req.id)
         assert updated is not None
@@ -768,7 +768,7 @@ async def test_approve_tv_season_request_on_existing_and_new_series(
         await view.approve_button.callback(_make_interaction(_make_user(100, "admin")))
 
         arr.request_series_season.assert_awaited_once_with(
-            88, SeasonSelection(season_number=2)
+            88, SeasonSelection(season_number=2), requester_id=201
         )
         arr.add_media.assert_not_awaited()
         updated = await db.get_request(req.id)
@@ -811,6 +811,7 @@ async def test_approve_tv_season_request_on_existing_and_new_series(
         await view_f.approve_button.callback(_make_interaction(_make_user(100, "admin")))
 
         arr.add_media.assert_awaited_once()
+        assert arr.add_media.await_args.kwargs["requester_id"] == 201
         assert arr.add_media.await_args.kwargs["season"] == SeasonSelection(
             future_seasons=True
         )

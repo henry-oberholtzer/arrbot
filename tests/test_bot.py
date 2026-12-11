@@ -129,7 +129,7 @@ def _make_mock_arr() -> SimpleNamespace:
         search=AsyncMock(return_value=[]),
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
-        tag_movie_requester=AsyncMock(),
+        tag_requester=AsyncMock(),
         request_series_season=AsyncMock(),
         unmonitor_series_season=AsyncMock(),
         search_existing=AsyncMock(),
@@ -1689,7 +1689,7 @@ async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_l
     submit_inter = _make_interaction(user)
     await view.submit_button.callback(submit_inter)
     arr.request_series_season.assert_awaited_once_with(
-        15, SeasonSelection(season_number=2)
+        15, SeasonSelection(season_number=2), requester_id=201
     )
     assert "Season 2" in submit_inter.response.edit_message.await_args.kwargs["content"]
 
@@ -1808,7 +1808,7 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
     )
     assert (await db.get_request(stale_s1.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
     arr.request_series_season.assert_awaited_with(
-        15, SeasonSelection(season_number=1)
+        15, SeasonSelection(season_number=1), requester_id=201
     )
 
     # Releasing an oldest season request when another season is active retains the series
@@ -1866,7 +1866,7 @@ async def test_multi_user_movie_request_tags_all_requesters_in_radarr(make_bot) 
         "movie", movie, skip_duplicate_check=True, requester_id=201
     )
 
-    # Bob requests the same movie while downloading in queue -> tag_movie_requester(77, 202)
+    # Bob requests the same movie while downloading in queue -> tag_requester("movie", 77, 202)
     arr.check_duplicate.return_value = DuplicateCheckResult(
         library_item=arr.add_media.return_value,
         queue_item=QueueItem(
@@ -1885,5 +1885,79 @@ async def test_multi_user_movie_request_tags_all_requesters_in_radarr(make_bot) 
         ),
     )
     await bot._on_request_selected(_make_interaction(bob), media_type="movie", result=movie)
-    arr.tag_movie_requester.assert_awaited_once_with(77, 202)
+    arr.tag_requester.assert_awaited_once_with("movie", 77, 202)
     assert len(await db.find_active_requests(media_type="movie", external_id=27205)) == 2
+
+
+async def test_multi_user_tv_request_tags_all_requesters_in_sonarr(make_bot) -> None:
+    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    show = MediaSearchResult(
+        media_type="tv",
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        overview="Office.",
+        poster_url=None,
+        estimated_size_gb=10.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tvdbId": 371980, "title": "Severance"},
+        seasons=(SeasonInfo(1, False, 9, 0, 9, 0.0), SeasonInfo(2, False, 10, 0, 10, 0.0)),
+        series_status="continuing",
+    )
+    arr.add_media.return_value = LibraryItem(
+        media_type="tv",
+        arr_id=55,
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+        seasons=show.seasons,
+    )
+
+    alice = _make_user(201, "alice")
+    bob = _make_user(202, "bob")
+
+    # Alice submits Season 1 -> add_media receives requester_id=201
+    await bot._on_request_selected(
+        _make_interaction(alice),
+        media_type="tv",
+        result=show,
+        season=SeasonSelection(season_number=1),
+    )
+    arr.add_media.assert_awaited_once_with(
+        "tv",
+        show,
+        skip_duplicate_check=True,
+        season=SeasonSelection(season_number=1),
+        requester_id=201,
+    )
+
+    # Bob requests Season 1 while it's downloading -> tag_requester("tv", 55, 202)
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=arr.add_media.return_value,
+        queue_item=QueueItem(
+            media_type="tv",
+            queue_id=12,
+            arr_id=55,
+            external_id=371980,
+            title="Severance S01E01",
+            status="downloading",
+            tracked_download_status="ok",
+            tracked_download_state="downloading",
+            size_gb=1.0,
+            sizeleft_gb=0.5,
+            progress_percent=50.0,
+            timeleft="00:05:00",
+            season_number=1,
+        ),
+    )
+    await bot._on_request_selected(
+        _make_interaction(bob),
+        media_type="tv",
+        result=show,
+        season=SeasonSelection(season_number=1),
+    )
+    arr.tag_requester.assert_awaited_once_with("tv", 55, 202)

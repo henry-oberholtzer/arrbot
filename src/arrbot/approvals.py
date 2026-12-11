@@ -265,6 +265,11 @@ class ApprovalWorkflow:
                         return True, f"**{dup.library_item.title} ({season.label})** is already available in the library."
 
                     if dup.queue_item is not None:
+                        await self.arr.tag_requester(
+                            approval.media_type,
+                            dup.library_item.arr_id,
+                            approval.requester_id,
+                        )
                         if approval.request_id is not None:
                             await self.db.update_request_status(
                                 approval.request_id,
@@ -278,7 +283,9 @@ class ApprovalWorkflow:
 
                     try:
                         await self.arr.request_series_season(
-                            dup.library_item.arr_id, season
+                            dup.library_item.arr_id,
+                            season,
+                            requester_id=approval.requester_id,
                         )
                     except ArrServiceError as exc:
                         if approval.request_id is not None:
@@ -308,10 +315,11 @@ class ApprovalWorkflow:
 
                 if dup.queue_item is None:
                     try:
-                        if approval.media_type == "movie":
-                            await self.arr.tag_movie_requester(
-                                dup.library_item.arr_id, approval.requester_id
-                            )
+                        await self.arr.tag_requester(
+                            approval.media_type,
+                            dup.library_item.arr_id,
+                            approval.requester_id,
+                        )
                         await self.arr.search_existing(
                             approval.media_type, dup.library_item.arr_id
                         )
@@ -332,10 +340,11 @@ class ApprovalWorkflow:
                         f"Triggered search for **{dup.library_item.title}** on {service_name}.",
                     )
 
-                if approval.media_type == "movie":
-                    await self.arr.tag_movie_requester(
-                        dup.library_item.arr_id, approval.requester_id
-                    )
+                await self.arr.tag_requester(
+                    approval.media_type,
+                    dup.library_item.arr_id,
+                    approval.requester_id,
+                )
                 if approval.request_id is not None:
                     await self.db.update_request_status(
                         approval.request_id,
@@ -348,12 +357,11 @@ class ApprovalWorkflow:
                 )
 
             if dup.queue_item is not None:
-                if (
-                    approval.media_type == "movie"
-                    and dup.queue_item.arr_id is not None
-                ):
-                    await self.arr.tag_movie_requester(
-                        dup.queue_item.arr_id, approval.requester_id
+                if dup.queue_item.arr_id is not None:
+                    await self.arr.tag_requester(
+                        approval.media_type,
+                        dup.queue_item.arr_id,
+                        approval.requester_id,
                     )
                 if approval.request_id is not None:
                     await self.db.update_request_status(
@@ -370,16 +378,17 @@ class ApprovalWorkflow:
             try:
                 if season is not None:
                     added = await self.arr.add_media(
-                        approval.media_type, payload, season=season
+                        approval.media_type,
+                        payload,
+                        season=season,
+                        requester_id=approval.requester_id,
                     )
-                elif approval.media_type == "movie":
+                else:
                     added = await self.arr.add_media(
                         approval.media_type,
                         payload,
                         requester_id=approval.requester_id,
                     )
-                else:
-                    added = await self.arr.add_media(approval.media_type, payload)
             except DuplicateMediaError as exc:
                 if approval.request_id is not None:
                     await self.db.update_request_status(

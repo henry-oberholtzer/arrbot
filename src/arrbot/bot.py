@@ -885,19 +885,19 @@ class ArrBot(commands.Bot):
                 resolved_title, season=season
             )
             if dup.queue_item is not None:
-                if media_type == "movie":
-                    await self.arr.tag_movie_requester(arr_id, interaction.user.id)
+                await self.arr.tag_requester(media_type, arr_id, interaction.user.id)
                 req_status = RequestStatus.DOWNLOADING
                 log_status = "joined_downloading"
                 reply = f"Added you to the active download for **{resolved_display}**!"
             elif media_type == "tv" and season is not None:
-                await self.arr.request_series_season(arr_id, season)
+                await self.arr.request_series_season(
+                    arr_id, season, requester_id=interaction.user.id
+                )
                 req_status = RequestStatus.PENDING
                 log_status = "searched_existing_season"
                 reply = f"Requested **{resolved_display}**!"
             else:
-                if media_type == "movie":
-                    await self.arr.tag_movie_requester(arr_id, interaction.user.id)
+                await self.arr.tag_requester(media_type, arr_id, interaction.user.id)
                 await self.arr.search_existing(media_type, arr_id)
                 req_status = RequestStatus.PENDING
                 log_status = "searched_existing"
@@ -927,9 +927,9 @@ class ArrBot(commands.Bot):
             return reply
 
         if dup.queue_item is not None:
-            if media_type == "movie" and dup.queue_item.arr_id is not None:
-                await self.arr.tag_movie_requester(
-                    dup.queue_item.arr_id, interaction.user.id
+            if dup.queue_item.arr_id is not None:
+                await self.arr.tag_requester(
+                    media_type, dup.queue_item.arr_id, interaction.user.id
                 )
             await self.db.create_request(
                 user_id=interaction.user.id,
@@ -957,18 +957,18 @@ class ArrBot(commands.Bot):
 
         if season is not None:
             added = await self.arr.add_media(
-                media_type, result, skip_duplicate_check=True, season=season
+                media_type,
+                result,
+                skip_duplicate_check=True,
+                season=season,
+                requester_id=interaction.user.id,
             )
-        elif media_type == "movie":
+        else:
             added = await self.arr.add_media(
                 media_type,
                 result,
                 skip_duplicate_check=True,
                 requester_id=interaction.user.id,
-            )
-        else:
-            added = await self.arr.add_media(
-                media_type, result, skip_duplicate_check=True
             )
         added_display = self._format_title_with_season(added.title, season=season)
         await self.db.create_request(
