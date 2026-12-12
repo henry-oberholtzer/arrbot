@@ -1513,27 +1513,32 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
 
     send_kwargs = inter.response.send_message.await_args.kwargs
     assert send_kwargs["ephemeral"] is True
-    embed = send_kwargs["embed"]
-    assert isinstance(embed, discord.Embed)
-    field_map = {f.name: f.value for f in embed.fields}
+    assert "embed" not in send_kwargs
+    content = send_kwargs["content"]
+    assert isinstance(content, str)
+    assert len(content) <= 2000
 
-    assert "Admin Commands" not in field_map
-    combined = "\n".join(field_map.values())
-    assert "/request movie" in combined
-    assert "/request tv" in combined
-    assert "/request remove" in combined
-    assert "<#8888>" in combined
-    assert "/delete movie" in combined
-    assert "/delete tv" in combined
-    assert "/report movie" in combined
-    assert "/report tv" in combined
-    assert "requires admin approval" in combined
-    assert "/status" in combined
-    assert "/requests me" in combined
-    assert "/help" in combined
-    assert "/requests users" not in combined
-    assert "/request sync" not in combined
-    assert "/resolve" not in combined
+    assert "## arrbot Commands" in content
+    assert "### Requests" in content
+    assert "### Library Management" in content
+    assert "### Reports" in content
+    assert "### Status & Info" in content
+    assert "### Admin Commands" not in content
+    assert "- `/request movie <name>`" in content
+    assert "- `/request tv <name>`" in content
+    assert "- `/request remove`" in content
+    assert "<#8888>" in content
+    assert "- `/delete movie <name>`" in content
+    assert "- `/delete tv <name>`" in content
+    assert "- `/report movie <name> <issue>`" in content
+    assert "- `/report tv <name> <issue>`" in content
+    assert "requires admin approval" in content
+    assert "- `/status`" in content
+    assert "- `/requests me [status]`" in content
+    assert "- `/help`" in content
+    assert "/requests users" not in content
+    assert "/request sync" not in content
+    assert "/resolve" not in content
 
 
 async def test_help_command_shows_admin_commands_for_admin_user_and_role(make_bot) -> None:
@@ -1548,15 +1553,18 @@ async def test_help_command_shows_admin_commands_for_admin_user_and_role(make_bo
 
         send_kwargs = inter.response.send_message.await_args.kwargs
         assert send_kwargs["ephemeral"] is True
-        embed = send_kwargs["embed"]
-        field_map = {f.name: f.value for f in embed.fields}
+        assert "embed" not in send_kwargs
+        content = send_kwargs["content"]
+        assert isinstance(content, str)
+        assert len(content) <= 2000
 
-        assert "Admin Commands" in field_map
-        assert "/requests users" in field_map["Admin Commands"]
-        assert "/request sync movie" in field_map["Admin Commands"]
-        assert "/request sync tv" in field_map["Admin Commands"]
-        assert "/resolve" in field_map["Admin Commands"]
-        assert "requires admin approval" not in field_map["Library Management"]
+        assert "### Admin Commands" in content
+        admin_section = content.split("### Admin Commands", maxsplit=1)[1]
+        assert "- `/requests users [user] [all_time]`" in admin_section
+        assert "- `/request sync movie`" in admin_section
+        assert "- `/request sync tv`" in admin_section
+        assert "- `/resolve <report_id> [note]`" in admin_section
+        assert "requires admin approval" not in content
 
 
 async def test_requests_me_excludes_deleted_requests(make_bot) -> None:

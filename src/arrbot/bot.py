@@ -2063,86 +2063,70 @@ class ArrBot(commands.Bot):
     async def handle_help_command(self, interaction: discord.Interaction) -> None:
         """Display commands available to the caller, omitting admin commands for non-admins."""
         caller_is_admin = is_admin(interaction.user, self.config)
-
-        embed = discord.Embed(
-            title="arrbot Commands",
-            description="Here are the slash commands available to you:",
-            color=discord.Color.blurple(),
-        )
+        channel_id = self.config.discord.notification_channel_id
 
         request_lines = [
-            "• `/request movie <name>` — Search Radarr and request a movie",
-            "• `/request tv <name>` — Search Sonarr and request a TV series",
-            "• `/request remove` — Cancel and remove an incomplete or pending request",
+            "- `/request movie <name>` — Search Radarr and request a movie",
+            "- `/request tv <name>` — Search Sonarr and request a TV series",
+            "- `/request remove` — Cancel and remove an incomplete or pending request",
         ]
-        if self.config.discord.notification_channel_id is not None:
-            request_lines.append(
-                f"  *(Use `/request` commands in <#{self.config.discord.notification_channel_id}>)*"
-            )
-        embed.add_field(
-            name="Requests",
-            value="\n".join(request_lines),
-            inline=False,
-        )
+        if channel_id is not None:
+            request_lines.append(f"  - *(Use `/request` commands in <#{channel_id}>)*")
 
         delete_note = (
             " *(requires admin approval)*"
             if self.config.approvals.require_for_deletions and not caller_is_admin
             else ""
         )
-        embed.add_field(
-            name="Library Management",
-            value="\n".join(
-                [
-                    f"• `/delete movie <name>` — Delete a movie from Radarr{delete_note}",
-                    f"• `/delete tv <name>` — Delete a TV series from Sonarr{delete_note}",
-                ]
-            ),
-            inline=False,
-        )
+        delete_lines = [
+            f"- `/delete movie <name>` — Delete a movie from Radarr{delete_note}",
+            f"- `/delete tv <name>` — Delete a TV series from Sonarr{delete_note}",
+        ]
 
         report_lines = [
-            "• `/report movie <name> <issue>` — Report an issue with a movie in Radarr",
-            "• `/report tv <name> <issue>` — Report an issue with a TV series in Sonarr",
+            "- `/report movie <name> <issue>` — Report an issue with a movie in Radarr",
+            "- `/report tv <name> <issue>` — Report an issue with a TV series in Sonarr",
         ]
-        if self.config.discord.notification_channel_id is not None:
-            report_lines.append(
-                f"  *(Use `/report` commands in <#{self.config.discord.notification_channel_id}>)*"
-            )
-        embed.add_field(
-            name="Reports",
-            value="\n".join(report_lines),
-            inline=False,
-        )
+        if channel_id is not None:
+            report_lines.append(f"  - *(Use `/report` commands in <#{channel_id}>)*")
 
-        embed.add_field(
-            name="Status & Info",
-            value="\n".join(
-                [
-                    "• `/status` — View active downloads, completed media, and your quota",
-                    "• `/requests me [status]` — View your tracked requests and remaining quota",
-                    "• `/help` — Show this help message",
-                ]
-            ),
-            inline=False,
-        )
+        info_lines = [
+            "- `/status` — View active downloads, completed media, and your quota",
+            "- `/requests me [status]` — View your tracked requests and remaining quota",
+            "- `/help` — Show this help message",
+        ]
+
+        sections: list[tuple[str, list[str]]] = [
+            ("Requests", request_lines),
+            ("Library Management", delete_lines),
+            ("Reports", report_lines),
+            ("Status & Info", info_lines),
+        ]
 
         if caller_is_admin:
-            embed.add_field(
-                name="Admin Commands",
-                value="\n".join(
+            sections.append(
+                (
+                    "Admin Commands",
                     [
-                        "• `/requests users [user] [all_time]` — View per-user request counts and GB totals",
-                        "• `/request sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
-                        "• `/request sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
-                        "• `/request remove` — Can also cancel other users' incomplete requests",
-                        "• `/resolve <report_id> [note]` — Resolve an open media issue report",
-                    ]
-                ),
-                inline=False,
+                        "- `/requests users [user] [all_time]` — View per-user request counts and GB totals",
+                        "- `/request sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
+                        "- `/request sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
+                        "- `/request remove` — Can also cancel other users' incomplete requests",
+                        "- `/resolve <report_id> [note]` — Resolve an open media issue report",
+                    ],
+                )
             )
 
-        await _send_interaction_message(interaction, embed=embed, ephemeral=True)
+        body = "\n\n".join(
+            f"### {heading}\n" + "\n".join(lines) for heading, lines in sections
+        )
+        content = (
+            "## arrbot Commands\n"
+            "Here are the slash commands available to you:\n\n"
+            f"{body}"
+        )
+
+        await _send_interaction_message(interaction, content, ephemeral=True)
 
     async def handle_report_command(
         self,
