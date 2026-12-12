@@ -140,8 +140,22 @@ docker compose up -d
 docker compose logs -f arrbot
 ```
 
-## Running Tests
+## Development Tasks
+
+`poethepoet` (`poe`) is configured in `pyproject.toml` for running tests, linting, and formatting:
 
 ```bash
-uv run pytest
+# Run the full test suite with coverage
+uv run poe test
+
+# Lint and check formatting
+uv run poe lint
+uv run poe format-check
+
+# Format code (and auto-fix safe lint issues)
+uv run poe format
+uv run poe lint-fix
+
+# Run lint, format check, and tests together
+uv run poe check
 ```

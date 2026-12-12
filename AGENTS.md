@@ -21,7 +21,12 @@ Core stack:
 uv sync
 
 # Run the full test suite (enforces >= 90% coverage via pytest-cov)
-uv run pytest
+uv run poe test
+
+# Run lint / format checks / all checks
+uv run poe lint
+uv run poe format-check
+uv run poe check
 
 # Run a specific test file or test case (pass --no-cov to bypass the 90% total coverage gate on subsets)
 uv run pytest --no-cov tests/test_bot.py -k "test_name"
@@ -35,7 +40,7 @@ uv run arrbot --config /path/to/config.toml
 
 Notes:
 - `pyproject.toml` sets `asyncio_mode = "auto"` and `asyncio_default_fixture_loop_scope = "function"`, so async tests are written as `async def test_...` without needing `@pytest.mark.asyncio`.
-- No linter or type checker is currently configured in `pyproject.toml` dependencies, though `.gitignore` includes `.ruff_cache/` and `.mypy_cache/`. Always preserve clean typing and formatting manually.
+- `poethepoet` (`poe`) and `ruff` are configured in `pyproject.toml` (`uv run poe lint`, `uv run poe format`, `uv run poe format-check`, `uv run poe test`, `uv run poe check`). No static type checker is currently configured, so preserve clean typing manually.
 
 ## Repository Structure
 
