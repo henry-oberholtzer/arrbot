@@ -50,6 +50,7 @@ from arrbot.views import (
     IncompleteRequestSelectView,
     MediaSelectView,
     RequestConfirmView,
+    _truncate,
     build_media_preview_embed,
     build_report_embed,
 )
@@ -2394,9 +2395,10 @@ class ArrBot(commands.Bot):
 
         reporter_msg = (
             f"Your report **#{resolved.id}** for **{resolved.title}** has been resolved."
+            f"\nOriginal issue: {_truncate(resolved.issue, 800)}"
         )
         if resolved.resolution_note:
-            reporter_msg += f"\nNote: {resolved.resolution_note}"
+            reporter_msg += f"\nNote: {_truncate(resolved.resolution_note, 800)}"
         notified = await notify_user(
             self,
             self.config,

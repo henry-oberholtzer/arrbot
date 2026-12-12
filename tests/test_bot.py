@@ -2522,6 +2522,7 @@ async def test_resolve_report_updates_alert_and_notifies_reporter_dm_first(make_
     dm_text = reporter_user.send.await_args.args[0]
     assert "#1" in dm_text
     assert "Inception" in dm_text
+    assert "Missing subtitles" in dm_text
     assert "Downloaded proper release" in dm_text
     notif_channel.send.assert_not_awaited()
 
@@ -2562,4 +2563,5 @@ async def test_resolve_report_falls_back_to_channel_when_reporter_dm_fails(make_
     sent_text = notif_channel.send.await_args.args[0]
     assert "#1" in sent_text
     assert "Severance" in sent_text
+    assert "Corrupt episode 4" in sent_text
     assert "<@201>" in sent_text
