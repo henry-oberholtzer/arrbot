@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Sequence
+from types import TracebackType
+from typing import Any, Self
 
 import aiosqlite
-
 
 VALID_MEDIA_TYPES = frozenset({"movie", "tv"})
 _UTC_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
@@ -237,10 +238,10 @@ CREATE INDEX IF NOT EXISTS idx_media_reports_status
 
 def _utc_now(now: datetime | None = None) -> datetime:
     if now is None:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     if now.tzinfo is None:
-        return now.replace(tzinfo=timezone.utc)
-    return now.astimezone(timezone.utc)
+        return now.replace(tzinfo=UTC)
+    return now.astimezone(UTC)
 
 
 def _format_dt(dt: datetime) -> str:
@@ -248,7 +249,7 @@ def _format_dt(dt: datetime) -> str:
 
 
 def _parse_dt(raw: str) -> datetime:
-    return datetime.strptime(raw, _UTC_FORMAT).replace(tzinfo=timezone.utc)
+    return datetime.strptime(raw, _UTC_FORMAT).replace(tzinfo=UTC)
 
 
 def _validate_media_type(media_type: str) -> str:
@@ -271,10 +272,18 @@ def _validate_season_fields(
             raise ValueError("season_number must be None when season_mode is 'future'.")
         return "future", None
     if resolved_mode == "season":
-        if season_number is None or isinstance(season_number, bool) or season_number < 0:
-            raise ValueError("season_number must be a non-negative integer when season_mode is 'season'.")
+        if (
+            season_number is None
+            or isinstance(season_number, bool)
+            or season_number < 0
+        ):
+            raise ValueError(
+                "season_number must be a non-negative integer when season_mode is 'season'."
+            )
         return "season", season_number
-    raise ValueError(f"season_mode must be 'season', 'future', or None, got {season_mode!r}.")
+    raise ValueError(
+        f"season_mode must be 'season', 'future', or None, got {season_mode!r}."
+    )
 
 
 def _row_to_request(row: aiosqlite.Row) -> MediaRequest:
@@ -357,11 +366,16 @@ class Database:
         self._path = str(resolved)
         self._conn: aiosqlite.Connection | None = None
 
-    async def __aenter__(self) -> Database:
+    async def __aenter__(self) -> Self:
         await self.initialize()
         return self
 
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         await self.close()
 
     def _require_conn(self) -> aiosqlite.Connection:
@@ -507,7 +521,9 @@ class Database:
         resolved_mode, resolved_season = _validate_season_fields(
             season_mode, season_number
         )
-        target_statuses = tuple(statuses) if statuses is not None else ACTIVE_REQUEST_STATUSES
+        target_statuses = (
+            tuple(statuses) if statuses is not None else ACTIVE_REQUEST_STATUSES
+        )
         if not target_statuses:
             raise ValueError("statuses cannot be empty.")
         placeholders = ", ".join("?" for _ in target_statuses)
@@ -819,7 +835,7 @@ class Database:
         async with conn.execute(
             f"""
             SELECT * FROM pending_approvals
-            WHERE {' AND '.join(clauses)}
+            WHERE {" AND ".join(clauses)}
             ORDER BY created_at ASC, id ASC
             """,
             params,

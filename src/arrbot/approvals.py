@@ -37,7 +37,11 @@ def build_approval_embed(
     outcome_note: str | None = None,
 ) -> discord.Embed:
     """Create a Discord embed summarizing a pending or resolved approval."""
-    action_label = "Media Request" if approval.action_type == ApprovalActionType.REQUEST else "Media Deletion"
+    action_label = (
+        "Media Request"
+        if approval.action_type == ApprovalActionType.REQUEST
+        else "Media Deletion"
+    )
     if approval.status == ApprovalStatus.PENDING:
         color = discord.Color.gold()
         status_label = "Pending Approval"
@@ -66,7 +70,9 @@ def build_approval_embed(
         inline=True,
     )
     if approval.size_gb > 0:
-        embed.add_field(name="Est. Size", value=f"{approval.size_gb:.1f} GB", inline=True)
+        embed.add_field(
+            name="Est. Size", value=f"{approval.size_gb:.1f} GB", inline=True
+        )
     if resolved_by is not None:
         embed.add_field(name="Reviewed By", value=str(resolved_by), inline=True)
     if outcome_note:
@@ -203,9 +209,7 @@ class ApprovalWorkflow:
         self._log.info("Restored %d pending approval view(s)", len(pending_list))
         return len(pending_list)
 
-    async def _find_lookup_payload(
-        self, approval: PendingApproval
-    ) -> dict[str, Any]:
+    async def _find_lookup_payload(self, approval: PendingApproval) -> dict[str, Any]:
         """Find full lookup metadata for Radarr/Sonarr or build a minimal fallback payload."""
         try:
             results = await self.arr.search(
@@ -225,9 +229,8 @@ class ApprovalWorkflow:
             return None
         if approval.season_mode == "future":
             return SeasonSelection(future_seasons=True)
-        if approval.season_mode == "season" or approval.season_number is not None:
-            if approval.season_number is not None:
-                return SeasonSelection(season_number=approval.season_number)
+        if approval.season_number is not None:
+            return SeasonSelection(season_number=approval.season_number)
         return None
 
     async def _execute_approved_action(
@@ -247,7 +250,9 @@ class ApprovalWorkflow:
                 )
             )
             title_with_season = (
-                f"{approval.title} ({season.label})" if season is not None else approval.title
+                f"{approval.title} ({season.label})"
+                if season is not None
+                else approval.title
             )
             if dup.library_item is not None:
                 if season is not None:
@@ -262,7 +267,10 @@ class ApprovalWorkflow:
                                 RequestStatus.COMPLETED,
                                 arr_id=dup.library_item.arr_id,
                             )
-                        return True, f"**{dup.library_item.title} ({season.label})** is already available in the library."
+                        return (
+                            True,
+                            f"**{dup.library_item.title} ({season.label})** is already available in the library.",
+                        )
 
                     if dup.queue_item is not None:
                         await self.arr.tag_requester(
@@ -292,7 +300,10 @@ class ApprovalWorkflow:
                             await self.db.update_request_status(
                                 approval.request_id, RequestStatus.FAILED
                             )
-                        return False, f"Failed to request season on {exc.service}: {exc}"
+                        return (
+                            False,
+                            f"Failed to request season on {exc.service}: {exc}",
+                        )
                     if approval.request_id is not None:
                         await self.db.update_request_status(
                             approval.request_id,
@@ -311,7 +322,10 @@ class ApprovalWorkflow:
                             RequestStatus.COMPLETED,
                             arr_id=dup.library_item.arr_id,
                         )
-                    return True, f"**{dup.library_item.title}** is already available in the library."
+                    return (
+                        True,
+                        f"**{dup.library_item.title}** is already available in the library.",
+                    )
 
                 if dup.queue_item is None:
                     try:
@@ -408,7 +422,10 @@ class ApprovalWorkflow:
                     RequestStatus.PENDING,
                     arr_id=added.arr_id,
                 )
-            return True, f"Submitted **{added.title}**{f' ({season.label})' if season else ''} to {service_name}."
+            return (
+                True,
+                f"Submitted **{added.title}**{f' ({season.label})' if season else ''} to {service_name}.",
+            )
 
         # ApprovalActionType.DELETE
         arr_id = approval.arr_id
@@ -421,9 +438,7 @@ class ApprovalWorkflow:
             arr_id = existing.arr_id
 
         try:
-            await self.arr.delete_media(
-                approval.media_type, arr_id, delete_files=True
-            )
+            await self.arr.delete_media(approval.media_type, arr_id, delete_files=True)
         except ArrServiceError as exc:
             return False, f"Failed to delete from {exc.service}: {exc}"
 
@@ -446,9 +461,7 @@ class ApprovalWorkflow:
         service_name = "Radarr" if approval.media_type == "movie" else "Sonarr"
         return True, f"Deleted **{approval.title}** from {service_name}."
 
-    async def _notify_requester(
-        self, approval: PendingApproval, message: str
-    ) -> None:
+    async def _notify_requester(self, approval: PendingApproval, message: str) -> None:
         """Notify the requester of the approval outcome via DM, falling back to channel."""
         await notify_user(
             self.bot,

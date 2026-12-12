@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import inspect
-from typing import Any, Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any
 
 import discord
 
@@ -118,9 +119,7 @@ def _build_season_select_options(
 
     options: list[discord.SelectOption] = []
     if is_continuing:
-        is_default = (
-            resolved_selected is not None and resolved_selected.future_seasons
-        )
+        is_default = resolved_selected is not None and resolved_selected.future_seasons
         options.append(
             discord.SelectOption(
                 label="Future Seasons",
@@ -183,11 +182,11 @@ def build_completion_embed(
     embed_title = _truncate(f"{title}{year_suffix}{season_suffix}", 256)
     embed_description = _truncate_description(description)
     if completed_at is None:
-        resolved_timestamp = datetime.now(timezone.utc)
+        resolved_timestamp = datetime.now(UTC)
     elif completed_at.tzinfo is None:
-        resolved_timestamp = completed_at.replace(tzinfo=timezone.utc)
+        resolved_timestamp = completed_at.replace(tzinfo=UTC)
     else:
-        resolved_timestamp = completed_at.astimezone(timezone.utc)
+        resolved_timestamp = completed_at.astimezone(UTC)
 
     embed = discord.Embed(
         title=embed_title,
@@ -218,9 +217,9 @@ def build_report_embed(
         timestamp = report.created_at
 
     resolved_timestamp = (
-        timestamp.replace(tzinfo=timezone.utc)
+        timestamp.replace(tzinfo=UTC)
         if timestamp.tzinfo is None
-        else timestamp.astimezone(timezone.utc)
+        else timestamp.astimezone(UTC)
     )
     embed = discord.Embed(
         title=_truncate(f"Media Report #{report.id} — {status_label}", 256),
@@ -240,9 +239,13 @@ def build_report_embed(
     )
     embed.add_field(name="Issue", value=_truncate(report.issue, 1024), inline=False)
     if resolved_by is not None:
-        embed.add_field(name="Resolved By", value=_truncate(resolved_by, 1024), inline=True)
+        embed.add_field(
+            name="Resolved By", value=_truncate(resolved_by, 1024), inline=True
+        )
     if report.resolution_note:
-        embed.add_field(name="Note", value=_truncate(report.resolution_note, 1024), inline=False)
+        embed.add_field(
+            name="Note", value=_truncate(report.resolution_note, 1024), inline=False
+        )
     return embed
 
 
@@ -477,7 +480,9 @@ class MediaSelectView(discord.ui.View):
         *,
         requester_id: int,
         items: Sequence[MediaSearchResult | LibraryItem],
-        on_select: Callable[[discord.Interaction, MediaSearchResult | LibraryItem], Awaitable[None]],
+        on_select: Callable[
+            [discord.Interaction, MediaSearchResult | LibraryItem], Awaitable[None]
+        ],
         placeholder: str = "Select a title...",
         timeout: float = 120.0,
     ) -> None:
@@ -517,7 +522,9 @@ class ConfirmDeleteView(discord.ui.View):
 
     @discord.ui.button(label="Confirm Delete", style=discord.ButtonStyle.danger)
     async def confirm_button(
-        self, interaction: discord.Interaction, button: discord.ui.Button[ConfirmDeleteView]
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button[ConfirmDeleteView],
     ) -> None:
         if await _reject_unauthorized(interaction, self.requester_id):
             return
@@ -527,13 +534,17 @@ class ConfirmDeleteView(discord.ui.View):
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel_button(
-        self, interaction: discord.Interaction, button: discord.ui.Button[ConfirmDeleteView]
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button[ConfirmDeleteView],
     ) -> None:
         if await _reject_unauthorized(interaction, self.requester_id):
             return
         self._disable_all()
         self.stop()
-        await interaction.response.edit_message(content="Deletion cancelled.", view=self)
+        await interaction.response.edit_message(
+            content="Deletion cancelled.", view=self
+        )
 
 
 class _IncompleteRequestSelect(discord.ui.Select["IncompleteRequestSelectView"]):
@@ -546,7 +557,9 @@ class _IncompleteRequestSelect(discord.ui.Select["IncompleteRequestSelectView"])
                 discord.SelectOption(
                     label=_truncate(f"[{req.media_type.upper()}] {title_part}", 100),
                     value=str(req.id),
-                    description=_truncate(f"Status: {req.status.value} • Request #{req.id}", 100),
+                    description=_truncate(
+                        f"Status: {req.status.value} • Request #{req.id}", 100
+                    ),
                 )
             )
         super().__init__(

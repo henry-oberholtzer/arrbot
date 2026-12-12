@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-import discord
 from discord.ext import tasks
 
 from arrbot.arr_service import (
@@ -113,7 +112,7 @@ class DownloadPoller:
                 error=exc,
             )
             return None
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — keep background polling resilient to unexpected client errors
             log_api_error(
                 service=service_name,
                 operation="poll_snapshot",
@@ -122,7 +121,9 @@ class DownloadPoller:
             )
             return None
 
-        by_arr_id: dict[int, LibraryItem] = {item.arr_id: item for item in library_items}
+        by_arr_id: dict[int, LibraryItem] = {
+            item.arr_id: item for item in library_items
+        }
         by_ext_id: dict[int, LibraryItem] = {
             item.external_id: item for item in library_items if item.external_id > 0
         }
@@ -143,8 +144,8 @@ class DownloadPoller:
         except ValueError:
             return None
         if dt.tzinfo is None:
-            return dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+            return dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
 
     @staticmethod
     def _is_in_queue(
@@ -154,20 +155,20 @@ class DownloadPoller:
         target_season: int | None = None,
     ) -> bool:
         season_filter = (
-            req.season_number
-            if req.season_mode == "season"
-            else target_season
+            req.season_number if req.season_mode == "season" else target_season
         )
         for item in queue_items:
-            matches_media = (
-                (req.arr_id is not None and item.arr_id == req.arr_id)
-                or (item.external_id is not None and item.external_id == req.external_id)
+            matches_media = (req.arr_id is not None and item.arr_id == req.arr_id) or (
+                item.external_id is not None and item.external_id == req.external_id
             )
             if not matches_media:
                 continue
-            if req.media_type == "tv" and season_filter is not None:
-                if item.season_number != season_filter:
-                    continue
+            if (
+                req.media_type == "tv"
+                and season_filter is not None
+                and item.season_number != season_filter
+            ):
+                continue
             return True
         return False
 
@@ -188,15 +189,17 @@ class DownloadPoller:
         baseline = req.baseline_season_number
         if lib_item is not None:
             for s in lib_item.seasons:
-                if s.season_number >= 1 and (baseline is None or s.season_number > baseline):
-                    if s.has_any_file:
-                        candidates.append(s.season_number)
+                if (
+                    s.season_number >= 1
+                    and (baseline is None or s.season_number > baseline)
+                    and s.has_any_file
+                ):
+                    candidates.append(s.season_number)
 
         for q in queue_items:
             matches_media = (
-                (resolved_arr_id is not None and q.arr_id == resolved_arr_id)
-                or (q.external_id is not None and q.external_id == req.external_id)
-            )
+                resolved_arr_id is not None and q.arr_id == resolved_arr_id
+            ) or (q.external_id is not None and q.external_id == req.external_id)
             if (
                 matches_media
                 and q.season_number is not None
@@ -259,14 +262,18 @@ class DownloadPoller:
                 results = await self.arr.search(
                     primary_req.media_type, primary_req.title, limit=10
                 )
-            except (ArrServiceError, Exception):
+            except Exception:  # noqa: BLE001 — metadata enrichment is best-effort
                 results = []
             for res in results:
                 if res.external_id != primary_req.external_id:
                     continue
                 if poster_url is None and is_http_url(res.poster_url):
                     poster_url = res.poster_url
-                if overview is None and isinstance(res.overview, str) and res.overview.strip():
+                if (
+                    overview is None
+                    and isinstance(res.overview, str)
+                    and res.overview.strip()
+                ):
                     overview = res.overview.strip()
                 if poster_url is not None and overview is not None:
                     break
@@ -280,7 +287,9 @@ class DownloadPoller:
         """
         active_requests: list[MediaRequest] = []
         for status in _ACTIVE_POLL_STATUSES:
-            active_requests.extend(await self.db.list_requests(status=status, limit=200))
+            active_requests.extend(
+                await self.db.list_requests(status=status, limit=200)
+            )
 
         if not active_requests:
             return 0
@@ -294,7 +303,9 @@ class DownloadPoller:
             snapshot = await self._fetch_service_snapshot(media_type)
             if snapshot is None:
                 continue
-            queue_items, by_arr_id, by_ext_id, imported_arr_ids, history_items = snapshot
+            queue_items, by_arr_id, by_ext_id, imported_arr_ids, history_items = (
+                snapshot
+            )
 
             completed_groups: dict[
                 tuple[str, int | str, str | None, int | None],
@@ -347,12 +358,20 @@ class DownloadPoller:
                     )
                     group_key: tuple[str, int | str, str | None, int | None] = (
                         media_type,
-                        req.external_id if req.external_id > 0 else f"arr:{resolved_arr_id or req.id}",
+                        req.external_id
+                        if req.external_id > 0
+                        else f"arr:{resolved_arr_id or req.id}",
                         req.season_mode,
-                        req.season_number if req.season_mode == "season" else target_season,
+                        req.season_number
+                        if req.season_mode == "season"
+                        else target_season,
                     )
 
-                    if season_info is not None and season_info.is_completed and not in_queue:
+                    if (
+                        season_info is not None
+                        and season_info.is_completed
+                        and not in_queue
+                    ):
                         updated_size = (
                             season_info.size_on_disk_gb
                             if season_info.size_on_disk_gb > 0 and req.size_gb == 0
@@ -376,13 +395,12 @@ class DownloadPoller:
                         continue
 
                     has_first_ep = (
-                        (season_info is not None and season_info.has_any_file)
-                        or self._has_imported_season_history(
-                            req,
-                            resolved_arr_id=resolved_arr_id,
-                            target_season=target_season,
-                            history_items=history_items,
-                        )
+                        season_info is not None and season_info.has_any_file
+                    ) or self._has_imported_season_history(
+                        req,
+                        resolved_arr_id=resolved_arr_id,
+                        target_season=target_season,
+                        history_items=history_items,
                     )
                     if has_first_ep and not req.first_episode_notified:
                         next_status = (
@@ -439,7 +457,9 @@ class DownloadPoller:
 
                 updated_size = (
                     lib_item.size_on_disk_gb
-                    if lib_item is not None and lib_item.size_on_disk_gb > 0 and req.size_gb == 0
+                    if lib_item is not None
+                    and lib_item.size_on_disk_gb > 0
+                    and req.size_gb == 0
                     else None
                 )
                 updated_req = await self.db.update_request_status(
@@ -504,16 +524,16 @@ class DownloadPoller:
                     [(r, lib) for r, lib, _ in group], primary_req
                 )
 
-                media_label = "movie" if primary_req.media_type == "movie" else "TV series"
+                media_label = (
+                    "movie" if primary_req.media_type == "movie" else "TV series"
+                )
                 if season_label:
                     message = (
                         f"All episodes of the {media_label} **{primary_req.title}** "
                         f"({season_label}) have finished downloading!"
                     )
                 else:
-                    message = (
-                        f"The {media_label} **{primary_req.title}** has finished downloading!"
-                    )
+                    message = f"The {media_label} **{primary_req.title}** has finished downloading!"
                 request_ids = [r.id for r, _, _ in group]
                 user_ids = [r.user_id for r, _, _ in group]
                 embed = build_completion_embed(

@@ -1,8 +1,9 @@
 """Unit tests for TOML configuration loading and validation."""
 
+import re
 from dataclasses import fields
 from pathlib import Path
-import re
+
 import discord
 import pytest
 
@@ -188,9 +189,18 @@ def test_missing_required_key_raises(section: str, key: str) -> None:
     ("mutator", "expected_match"),
     [
         (lambda d: d["discord"].update({"token": "   "}), "discord\\.token"),
-        (lambda d: d["discord"].update({"application_id": 0}), "discord\\.application_id"),
-        (lambda d: d["discord"].update({"application_id": "abc"}), "discord\\.application_id"),
-        (lambda d: d["discord"].update({"application_id": True}), "discord\\.application_id"),
+        (
+            lambda d: d["discord"].update({"application_id": 0}),
+            "discord\\.application_id",
+        ),
+        (
+            lambda d: d["discord"].update({"application_id": "abc"}),
+            "discord\\.application_id",
+        ),
+        (
+            lambda d: d["discord"].update({"application_id": True}),
+            "discord\\.application_id",
+        ),
         (lambda d: d["discord"].update({"guild_id": 0}), "discord\\.guild_id"),
         (lambda d: d["discord"].update({"guild_id": True}), "discord\\.guild_id"),
         (lambda d: d["discord"].update({"admin_user_ids": "123"}), "admin_user_ids"),
@@ -199,7 +209,10 @@ def test_missing_required_key_raises(section: str, key: str) -> None:
         (lambda d: d["sonarr"].update({"url": "not-a-url"}), "sonarr\\.url"),
         (lambda d: d["radarr"].update({"quality_profile_id": 0}), "quality_profile_id"),
         (lambda d: d["sonarr"].update({"timeout_seconds": -1}), "timeout_seconds"),
-        (lambda d: d.update({"approvals": {"require_for_requests": "yes"}}), "require_for_requests"),
+        (
+            lambda d: d.update({"approvals": {"require_for_requests": "yes"}}),
+            "require_for_requests",
+        ),
         (lambda d: d.update({"quotas": {"window_days": 0}}), "quotas\\.window_days"),
         (lambda d: d.update({"quotas": {"window_days": -2}}), "quotas\\.window_days"),
         (lambda d: d.update({"quotas": {"window_days": True}}), "quotas\\.window_days"),
@@ -208,10 +221,16 @@ def test_missing_required_key_raises(section: str, key: str) -> None:
         (lambda d: d.update({"quotas": {"max_gb": -0.5}}), "quotas\\.max_gb"),
         (lambda d: d.update({"quotas": {"max_requests": 0}}), "quotas\\.max_requests"),
         (lambda d: d.update({"quotas": {"max_requests": -2}}), "quotas\\.max_requests"),
-        (lambda d: d.update({"quotas": {"max_requests": True}}), "quotas\\.max_requests"),
+        (
+            lambda d: d.update({"quotas": {"max_requests": True}}),
+            "quotas\\.max_requests",
+        ),
         (lambda d: d.update({"database": {"path": ""}}), "database\\.path"),
         (lambda d: d.update({"logging": {"level": "TRACE"}}), "logging\\.level"),
-        (lambda d: d.update({"polling": {"interval_seconds": -10}}), "interval_seconds"),
+        (
+            lambda d: d.update({"polling": {"interval_seconds": -10}}),
+            "interval_seconds",
+        ),
     ],
 )
 def test_invalid_field_values_raise(mutator, expected_match: str) -> None:
@@ -295,14 +314,22 @@ api_key = "skey"
 root_folder = "/tv"
 """
 
-    config_file.write_text(base_toml + '\n[database]\npath = "state/custom.db"\n', encoding="utf-8")
-    assert load_config(config_file).database.path == str(cfg_dir / "state" / "custom.db")
+    config_file.write_text(
+        base_toml + '\n[database]\npath = "state/custom.db"\n', encoding="utf-8"
+    )
+    assert load_config(config_file).database.path == str(
+        cfg_dir / "state" / "custom.db"
+    )
 
     abs_db = tmp_path / "absolute.db"
-    config_file.write_text(base_toml + f'\n[database]\npath = "{abs_db}"\n', encoding="utf-8")
+    config_file.write_text(
+        base_toml + f'\n[database]\npath = "{abs_db}"\n', encoding="utf-8"
+    )
     assert load_config(config_file).database.path == str(abs_db)
 
-    config_file.write_text(base_toml + '\n[database]\npath = ":memory:"\n', encoding="utf-8")
+    config_file.write_text(
+        base_toml + '\n[database]\npath = ":memory:"\n', encoding="utf-8"
+    )
     assert load_config(config_file).database.path == ":memory:"
 
 
@@ -527,8 +554,16 @@ def test_arrbot_config_dir_and_example_override_and_relative_log_file(
     cfg = parse_config(
         {
             "discord": {"token": "t", "application_id": 123},
-            "radarr": {"url": "http://radarr:7878", "api_key": "rk", "root_folder": "/movies"},
-            "sonarr": {"url": "http://sonarr:8989", "api_key": "sk", "root_folder": "/tv"},
+            "radarr": {
+                "url": "http://radarr:7878",
+                "api_key": "rk",
+                "root_folder": "/movies",
+            },
+            "sonarr": {
+                "url": "http://sonarr:8989",
+                "api_key": "sk",
+                "root_folder": "/tv",
+            },
             "logging": {"file": "logs/arrbot.log"},
         },
         config_dir=config_dir,
@@ -539,8 +574,16 @@ def test_arrbot_config_dir_and_example_override_and_relative_log_file(
     cfg_abs = parse_config(
         {
             "discord": {"token": "t", "application_id": 123},
-            "radarr": {"url": "http://radarr:7878", "api_key": "rk", "root_folder": "/movies"},
-            "sonarr": {"url": "http://sonarr:8989", "api_key": "sk", "root_folder": "/tv"},
+            "radarr": {
+                "url": "http://radarr:7878",
+                "api_key": "rk",
+                "root_folder": "/movies",
+            },
+            "sonarr": {
+                "url": "http://sonarr:8989",
+                "api_key": "sk",
+                "root_folder": "/tv",
+            },
             "logging": {"file": abs_log},
         },
         config_dir=config_dir,
@@ -555,7 +598,11 @@ def test_discord_alerts_channel_id_optional_and_validated(tmp_path: Path) -> Non
             "application_id": 123,
             "alerts_channel_id": 55555,
         },
-        "radarr": {"url": "http://radarr:7878", "api_key": "rk", "root_folder": "/movies"},
+        "radarr": {
+            "url": "http://radarr:7878",
+            "api_key": "rk",
+            "root_folder": "/movies",
+        },
         "sonarr": {"url": "http://sonarr:8989", "api_key": "sk", "root_folder": "/tv"},
     }
     cfg = parse_config(base, config_dir=tmp_path)

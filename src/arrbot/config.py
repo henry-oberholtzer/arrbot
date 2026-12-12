@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import math
 import os
-from pathlib import Path
 import shutil
 import sys
 import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
-
 
 APP_NAME = "arrbot"
 DEFAULT_CONFIG_FILENAME = "config.toml"
@@ -172,7 +171,9 @@ class AppConfig:
     polling: PollingConfig
 
 
-def _require_table(data: dict[str, Any], key: str, *, required: bool = True) -> dict[str, Any]:
+def _require_table(
+    data: dict[str, Any], key: str, *, required: bool = True
+) -> dict[str, Any]:
     """Return a TOML table dict, raising ConfigError if missing or non-table."""
     if key not in data:
         if required:
@@ -233,7 +234,9 @@ def _optional_positive_int(
     return _validate_positive_int(table[key], f"{section}.{key}")
 
 
-def _optional_bool(table: dict[str, Any], section: str, key: str, default: bool) -> bool:
+def _optional_bool(
+    table: dict[str, Any], section: str, key: str, default: bool
+) -> bool:
     if key not in table:
         return default
     value = table[key]
@@ -267,9 +270,7 @@ def _parse_discord(table: dict[str, Any]) -> DiscordConfig:
         notification_channel_id=_optional_positive_int(
             table, "discord", "notification_channel_id"
         ),
-        alerts_channel_id=_optional_positive_int(
-            table, "discord", "alerts_channel_id"
-        ),
+        alerts_channel_id=_optional_positive_int(table, "discord", "alerts_channel_id"),
         admin_user_ids=_validate_id_list(table, "discord", "admin_user_ids"),
         admin_role_ids=_validate_id_list(table, "discord", "admin_role_ids"),
     )
@@ -302,8 +303,12 @@ def _parse_arr_service(table: dict[str, Any], section: str) -> ArrServiceConfig:
 
 
 def _parse_approvals(table: dict[str, Any], discord: DiscordConfig) -> ApprovalsConfig:
-    require_for_requests = _optional_bool(table, "approvals", "require_for_requests", False)
-    require_for_deletions = _optional_bool(table, "approvals", "require_for_deletions", False)
+    require_for_requests = _optional_bool(
+        table, "approvals", "require_for_requests", False
+    )
+    require_for_deletions = _optional_bool(
+        table, "approvals", "require_for_deletions", False
+    )
 
     if (require_for_requests or require_for_deletions) and not (
         discord.admin_user_ids or discord.admin_role_ids
@@ -319,7 +324,11 @@ def _parse_approvals(table: dict[str, Any], discord: DiscordConfig) -> Approvals
 
 
 def _validate_positive_int_or_disabled(value: Any, path: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or (value <= 0 and value != -1):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or (value <= 0 and value != -1)
+    ):
         raise ConfigError(f"{path} must be a positive integer or -1.")
     return value
 
@@ -344,9 +353,7 @@ def _parse_quotas(table: dict[str, Any]) -> QuotasConfig:
 
     max_gb: float | None = None
     if "max_gb" in table:
-        max_gb = _validate_positive_number_or_disabled(
-            table["max_gb"], "quotas.max_gb"
-        )
+        max_gb = _validate_positive_number_or_disabled(table["max_gb"], "quotas.max_gb")
 
     max_requests: int | None = None
     if "max_requests" in table:
@@ -408,9 +415,7 @@ def _parse_polling(table: dict[str, Any]) -> PollingConfig:
     return PollingConfig(interval_seconds=interval_seconds)
 
 
-def parse_config(
-    data: dict[str, Any], *, config_dir: Path | None = None
-) -> AppConfig:
+def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> AppConfig:
     """Validate a parsed TOML mapping and return an AppConfig instance."""
     if not isinstance(data, dict):
         raise ConfigError("Root config must be a TOML table.")
@@ -418,7 +423,9 @@ def parse_config(
     discord = _parse_discord(_require_table(data, "discord"))
     radarr = _parse_arr_service(_require_table(data, "radarr"), "radarr")
     sonarr = _parse_arr_service(_require_table(data, "sonarr"), "sonarr")
-    approvals = _parse_approvals(_require_table(data, "approvals", required=False), discord)
+    approvals = _parse_approvals(
+        _require_table(data, "approvals", required=False), discord
+    )
     quotas = _parse_quotas(_require_table(data, "quotas", required=False))
     database = _parse_database(
         _require_table(data, "database", required=False), config_dir=config_dir
@@ -450,6 +457,8 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         raw = config_path.read_bytes()
         data = tomllib.loads(raw.decode("utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise ConfigError(f"Failed to read TOML config from {config_path}: {exc}") from exc
+        raise ConfigError(
+            f"Failed to read TOML config from {config_path}: {exc}"
+        ) from exc
 
     return parse_config(data, config_dir=config_path.parent)

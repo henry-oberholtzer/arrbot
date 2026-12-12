@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Sequence
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 import discord
 
@@ -47,7 +48,9 @@ async def resolve_user(bot: commands.Bot, user_id: int) -> Any | None:
         return None
 
 
-async def _send_dm(bot: commands.Bot, user_id: int, message: str, *, embed: discord.Embed | None) -> bool:
+async def _send_dm(
+    bot: commands.Bot, user_id: int, message: str, *, embed: discord.Embed | None
+) -> bool:
     user = await resolve_user(bot, user_id)
     if user is None:
         return False
@@ -151,5 +154,7 @@ async def notify_users(
 
     if not failed_ids:
         return any_dm_sent
-    channel_sent = await _send_channel(bot, channel_id, failed_ids, message, embed=embed)
+    channel_sent = await _send_channel(
+        bot, channel_id, failed_ids, message, embed=embed
+    )
     return any_dm_sent or channel_sent

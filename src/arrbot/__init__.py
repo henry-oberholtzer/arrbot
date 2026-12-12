@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 import aiohttp
 import discord
@@ -37,7 +37,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     config_path = config_default if is_default_config else args.config.expanduser()
 
     try:
-        if is_default_config and not config_path.exists() and not config_path.is_symlink():
+        if (
+            is_default_config
+            and not config_path.exists()
+            and not config_path.is_symlink()
+        ):
             created_path = create_default_config(config_path)
             print(
                 f"Configuration file created at {created_path}. "

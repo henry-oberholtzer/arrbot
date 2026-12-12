@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
-from pyarr.exceptions import PyarrConnectionError, PyarrRecordNotFound
 import pytest
+from pyarr.exceptions import PyarrConnectionError, PyarrRecordNotFound
 
 from arrbot.arr_service import (
     ArrService,
@@ -104,7 +104,10 @@ def _make_mock_sonarr() -> SimpleNamespace:
         ("http://media.local", ("media.local", 80, False, "")),
         ("https://example.com/radarr", ("example.com", 443, True, "/radarr")),
         ("https://example.com/sonarr/", ("example.com", 443, True, "/sonarr")),
-        ("http://media.local:8989/apps/radarr/", ("media.local", 8989, False, "/apps/radarr")),
+        (
+            "http://media.local:8989/apps/radarr/",
+            ("media.local", 8989, False, "/apps/radarr"),
+        ),
     ],
 )
 def test_parse_arr_url(url: str, expected: tuple[str, int, bool, str]) -> None:
@@ -205,7 +208,9 @@ async def test_search_normalizes_movies_and_tv_series() -> None:
 
 async def test_search_validation_errors() -> None:
     service = ArrService(
-        _test_config(), radarr_client=_make_mock_radarr(), sonarr_client=_make_mock_sonarr()
+        _test_config(),
+        radarr_client=_make_mock_radarr(),
+        sonarr_client=_make_mock_sonarr(),
     )
     with pytest.raises(ValueError, match="empty"):
         await service.search("movie", "   ")
@@ -416,7 +421,13 @@ async def test_queue_filtering_pagination_history_and_status_overview() -> None:
     }
 
     radarr.movie.get.return_value = [
-        {"id": 50, "tmdbId": 500, "title": "Completed Movie", "hasFile": True, "overview": "  A great film.  "},
+        {
+            "id": 50,
+            "tmdbId": 500,
+            "title": "Completed Movie",
+            "hasFile": True,
+            "overview": "  A great film.  ",
+        },
         {"id": 10, "tmdbId": 100, "title": "Downloading Movie", "hasFile": False},
     ]
     sonarr.series.get.return_value = [
@@ -477,7 +488,10 @@ async def test_queue_filtering_pagination_history_and_status_overview() -> None:
     radarr.queue.get.return_value = {"totalRecords": 0, "records": []}
     overview = await service.get_status_overview()
     assert [q.queue_id for q in overview.incomplete] == [4]
-    assert [c.title for c in overview.completed] == ["Completed Movie", "Completed Show"]
+    assert [c.title for c in overview.completed] == [
+        "Completed Movie",
+        "Completed Show",
+    ]
     assert overview.completed[0].overview == "A great film."
     assert overview.completed[1].overview == ""
 
@@ -538,7 +552,9 @@ async def test_library_item_extracts_poster_url_preferring_http_remote_url() -> 
             "year": 2022,
             "monitored": True,
             "statistics": {"sizeOnDisk": 10 * 1024**3, "episodeFileCount": 9},
-            "images": [{"coverType": "poster", "remoteUrl": "https://img/sev-poster.jpg"}],
+            "images": [
+                {"coverType": "poster", "remoteUrl": "https://img/sev-poster.jpg"}
+            ],
         }
     ]
 
@@ -602,17 +618,32 @@ async def test_search_and_library_parse_seasons_status_and_queue_season() -> Non
                 {
                     "seasonNumber": 0,
                     "monitored": False,
-                    "statistics": {"episodeCount": 2, "episodeFileCount": 0, "totalEpisodeCount": 2, "sizeOnDisk": 0},
+                    "statistics": {
+                        "episodeCount": 2,
+                        "episodeFileCount": 0,
+                        "totalEpisodeCount": 2,
+                        "sizeOnDisk": 0,
+                    },
                 },
                 {
                     "seasonNumber": 2,
                     "monitored": True,
-                    "statistics": {"episodeCount": 4, "episodeFileCount": 4, "totalEpisodeCount": 10, "sizeOnDisk": 8 * 1024**3},
+                    "statistics": {
+                        "episodeCount": 4,
+                        "episodeFileCount": 4,
+                        "totalEpisodeCount": 10,
+                        "sizeOnDisk": 8 * 1024**3,
+                    },
                 },
                 {
                     "seasonNumber": 1,
                     "monitored": True,
-                    "statistics": {"episodeCount": 9, "episodeFileCount": 9, "totalEpisodeCount": 9, "sizeOnDisk": 18 * 1024**3},
+                    "statistics": {
+                        "episodeCount": 9,
+                        "episodeFileCount": 9,
+                        "totalEpisodeCount": 9,
+                        "sizeOnDisk": 18 * 1024**3,
+                    },
                 },
             ],
         }
@@ -642,8 +673,7 @@ async def test_search_and_library_parse_seasons_status_and_queue_season() -> Non
 
     # Season 1 is NOT in queue (Season 2 is), while Season 2 IS in queue
     assert (
-        await service.find_in_queue("tv", external_id=371980, season_number=1)
-        is None
+        await service.find_in_queue("tv", external_id=371980, season_number=1) is None
     )
     q2 = await service.find_in_queue("tv", external_id=371980, season_number=2)
     assert q2 is not None
@@ -698,7 +728,10 @@ async def test_add_media_for_specific_season_and_future_seasons() -> None:
     assert sent_payload["monitorNewItems"] == "none"
 
     added_future = await service.add_media(
-        "tv", raw, skip_duplicate_check=True, season=SeasonSelection(future_seasons=True)
+        "tv",
+        raw,
+        skip_duplicate_check=True,
+        season=SeasonSelection(future_seasons=True),
     )
     assert added_future.monitor_new_items == "all"
     sonarr.handler.request.assert_awaited_once()

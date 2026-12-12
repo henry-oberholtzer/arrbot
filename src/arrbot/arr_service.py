@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, TypeVar
+from types import TracebackType
+from typing import Any, Self
 from urllib.parse import urlparse
 
 import httpx
@@ -14,7 +16,6 @@ from pyarr.exceptions import PyarrError, PyarrRecordNotFound
 from arrbot.config import AppConfig, ArrServiceConfig
 from arrbot.logger import log_api_error
 
-_T = TypeVar("_T")
 _BYTES_PER_GB = 1024**3
 _COMPLETED_QUEUE_STATES = frozenset({"imported", "importpending"})
 
@@ -213,7 +214,11 @@ def parse_arr_url(url: str) -> tuple[str, int, bool, str]:
 
 
 def _bytes_to_gb(num_bytes: Any) -> float:
-    if not isinstance(num_bytes, (int, float)) or isinstance(num_bytes, bool) or num_bytes <= 0:
+    if (
+        not isinstance(num_bytes, (int, float))
+        or isinstance(num_bytes, bool)
+        or num_bytes <= 0
+    ):
         return 0.0
     return round(float(num_bytes) / _BYTES_PER_GB, 2)
 
@@ -333,7 +338,11 @@ def _normalize_search_result(media_type: str, raw: dict[str, Any]) -> MediaSearc
     arr_id = raw.get("id")
     has_arr_id = isinstance(arr_id, int) and not isinstance(arr_id, bool) and arr_id > 0
     year = raw.get("year")
-    resolved_year = year if isinstance(year, int) and not isinstance(year, bool) and year > 0 else None
+    resolved_year = (
+        year
+        if isinstance(year, int) and not isinstance(year, bool) and year > 0
+        else None
+    )
     overview = str(raw.get("overview") or "").strip()
 
     return MediaSearchResult(
@@ -362,7 +371,11 @@ def _extract_tag_ids(payload: dict[str, Any]) -> list[int]:
 
 def _normalize_library_item(media_type: str, raw: dict[str, Any]) -> LibraryItem:
     year = raw.get("year")
-    resolved_year = year if isinstance(year, int) and not isinstance(year, bool) and year > 0 else None
+    resolved_year = (
+        year
+        if isinstance(year, int) and not isinstance(year, bool) and year > 0
+        else None
+    )
     monitor_new = raw.get("monitorNewItems")
     return LibraryItem(
         media_type=media_type,
@@ -412,7 +425,9 @@ def _normalize_queue_item(media_type: str, raw: dict[str, Any]) -> QueueItem:
     size_bytes = float(raw.get("size") or 0)
     sizeleft_bytes = float(raw.get("sizeleft") or 0)
     if size_bytes > 0:
-        progress = max(0.0, min(100.0, round((1.0 - sizeleft_bytes / size_bytes) * 100.0, 1)))
+        progress = max(
+            0.0, min(100.0, round((1.0 - sizeleft_bytes / size_bytes) * 100.0, 1))
+        )
     else:
         progress = 0.0
 
@@ -462,7 +477,9 @@ def _normalize_history_item(media_type: str, raw: dict[str, Any]) -> HistoryItem
             else:
                 season_number = _extract_int(raw_sn)
 
-    title = (nested.get("title") if isinstance(nested, dict) else None) or raw.get("sourceTitle")
+    title = (nested.get("title") if isinstance(nested, dict) else None) or raw.get(
+        "sourceTitle"
+    )
     arr_id = raw.get(arr_id_key)
     return HistoryItem(
         media_type=media_type,
@@ -487,7 +504,7 @@ def _validate_media_type(media_type: str) -> str:
     return normalized
 
 
-def _build_client(client_cls: type[_T], cfg: ArrServiceConfig) -> _T:
+def _build_client[T](client_cls: type[T], cfg: ArrServiceConfig) -> T:
     host, port, tls, base_path = parse_arr_url(cfg.url)
     return client_cls(  # type: ignore[call-arg]
         host=host,
@@ -513,10 +530,15 @@ class ArrService:
         self._radarr = radarr_client or _build_client(AsyncRadarr, config.radarr)
         self._sonarr = sonarr_client or _build_client(AsyncSonarr, config.sonarr)
 
-    async def __aenter__(self) -> ArrService:
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         await self.close()
 
     async def close(self) -> None:
@@ -536,12 +558,12 @@ class ArrService:
             return ("movie", "tv")
         return (_validate_media_type(media_type),)
 
-    async def _call(
+    async def _call[T](
         self,
         service: str,
         operation: str,
-        coro_factory: Callable[[], Awaitable[_T]],
-    ) -> _T:
+        coro_factory: Callable[[], Awaitable[T]],
+    ) -> T:
         try:
             return await coro_factory()
         except ArrServiceError:
@@ -627,20 +649,26 @@ class ArrService:
                 payload = await self._call(
                     service,
                     "get_queue",
-                    lambda p=page, ep=extra_params: client.queue.get(
-                        page=p, page_size=page_size, **ep
+                    lambda p=page, ep=extra_params, c=client, ps=page_size: c.queue.get(
+                        page=p, page_size=ps, **ep
                     ),
                 )
                 records = payload.get("records") if isinstance(payload, dict) else []
                 if not isinstance(records, list):
-                    raise ArrServiceError(service, "get_queue", "Queue 'records' is not a list.")
+                    raise ArrServiceError(
+                        service, "get_queue", "Queue 'records' is not a list."
+                    )
                 for record in records:
                     if isinstance(record, dict):
                         item = _normalize_queue_item(mtype, record)
                         if include_completed or _is_incomplete_queue_item(item):
                             results.append(item)
 
-                total_records = int(payload.get("totalRecords") or len(records)) if isinstance(payload, dict) else len(records)
+                total_records = (
+                    int(payload.get("totalRecords") or len(records))
+                    if isinstance(payload, dict)
+                    else len(records)
+                )
                 if not records or page * page_size >= total_records:
                     break
                 page += 1
@@ -658,9 +686,8 @@ class ArrService:
         if arr_id is None and external_id is None:
             raise ValueError("Provide arr_id or external_id to search queue.")
         for item in await self.get_queue(media_type, include_completed=False):
-            matches_media = (
-                (arr_id is not None and item.arr_id == arr_id)
-                or (external_id is not None and item.external_id == external_id)
+            matches_media = (arr_id is not None and item.arr_id == arr_id) or (
+                external_id is not None and item.external_id == external_id
             )
             if not matches_media:
                 continue
@@ -759,10 +786,14 @@ class ArrService:
             "create_tag",
             lambda: client.tag.create(label=normalized_label),
         )
-        created_id = _extract_int(created.get("id")) if isinstance(created, dict) else None
+        created_id = (
+            _extract_int(created.get("id")) if isinstance(created, dict) else None
+        )
         if created_id is None or created_id <= 0:
             raise ArrServiceError(
-                service, "create_tag", f"Invalid tag response for label {normalized_label!r}."
+                service,
+                "create_tag",
+                f"Invalid tag response for label {normalized_label!r}.",
             )
         return created_id
 
@@ -846,7 +877,9 @@ class ArrService:
         payload = deepcopy(item.raw if isinstance(item, MediaSearchResult) else item)
         external_id = _extract_external_id(normalized, payload)
         if external_id <= 0:
-            raise ValueError(f"Lookup payload missing valid external ID for {normalized}.")
+            raise ValueError(
+                f"Lookup payload missing valid external ID for {normalized}."
+            )
 
         if not skip_duplicate_check:
             dup = await self.check_duplicate(normalized, external_id, season=season)
@@ -916,7 +949,9 @@ class ArrService:
                     added = await self._call(
                         service,
                         "add_series",
-                        lambda: handler.request("series", method="POST", json_data=payload),
+                        lambda: handler.request(
+                            "series", method="POST", json_data=payload
+                        ),
                     )
                 else:
                     added = await self._call(
@@ -978,7 +1013,10 @@ class ArrService:
         seasons_list = list(raw_seasons) if isinstance(raw_seasons, list) else []
         matched = False
         for entry in seasons_list:
-            if isinstance(entry, dict) and entry.get("seasonNumber") == season.season_number:
+            if (
+                isinstance(entry, dict)
+                and entry.get("seasonNumber") == season.season_number
+            ):
                 entry["monitored"] = True
                 matched = True
                 break
@@ -1015,7 +1053,10 @@ class ArrService:
             raw_seasons = series_data.get("seasons")
             if isinstance(raw_seasons, list):
                 for entry in raw_seasons:
-                    if isinstance(entry, dict) and entry.get("seasonNumber") == season.season_number:
+                    if (
+                        isinstance(entry, dict)
+                        and entry.get("seasonNumber") == season.season_number
+                    ):
                         entry["monitored"] = False
         await self._call(
             "sonarr",
@@ -1124,7 +1165,9 @@ class ArrService:
             )
             records = payload.get("records") if isinstance(payload, dict) else []
             if not isinstance(records, list):
-                raise ArrServiceError(service, "get_history", "History 'records' is not a list.")
+                raise ArrServiceError(
+                    service, "get_history", "History 'records' is not a list."
+                )
             for record in records:
                 if isinstance(record, dict):
                     item = _normalize_history_item(mtype, record)

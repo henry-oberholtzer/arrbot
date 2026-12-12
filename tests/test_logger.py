@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import io
 import logging
-from pathlib import Path
 import re
+from pathlib import Path
 
 import pytest
 
@@ -56,7 +56,9 @@ def test_setup_logging_formats_timestamped_stream_output() -> None:
 def test_setup_logging_writes_file_and_respects_level(tmp_path: Path) -> None:
     buf = io.StringIO()
     log_file = tmp_path / "logs" / "arrbot.log"
-    logger = setup_logging(LoggingConfig(level="WARNING", file=str(log_file)), stream=buf)
+    logger = setup_logging(
+        LoggingConfig(level="WARNING", file=str(log_file)), stream=buf
+    )
 
     logger.info("ignored info message")
     logger.warning("disk space low")
@@ -87,7 +89,9 @@ def test_setup_logging_replaces_existing_handlers_without_duplication() -> None:
     assert len(logger.handlers) == 1
 
 
-def test_log_media_request_and_deletion_emit_metadata(caplog: pytest.LogCaptureFixture) -> None:
+def test_log_media_request_and_deletion_emit_metadata(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     buf = io.StringIO()
     setup_logging(LoggingConfig(level="INFO"), stream=buf)
 

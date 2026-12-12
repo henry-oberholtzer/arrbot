@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -89,7 +89,7 @@ async def test_quota_under_at_and_over_limits_and_float_precision(
     async with Database(cfg.database.path) as db:
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201)
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
         # Empty state -> under limit
         d0 = await quotas.evaluate_request(user, additional_gb=19.9, now=now)
@@ -143,7 +143,7 @@ async def test_quota_request_count_boundary_window_expiration_and_admin_bypass(
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201)
         admin = _make_user(100)
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
         # Two requests: one expired (8 days ago), one inside window (2 days ago)
         await db.create_request(
@@ -251,7 +251,7 @@ async def test_my_requests_and_admin_user_totals_commands(tmp_path: Path) -> Non
     bot = ArrBot(cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
     try:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         await db.create_request(
             user_id=201,
             username="alice",
@@ -296,32 +296,44 @@ async def test_my_requests_and_admin_user_totals_commands(tmp_path: Path) -> Non
         # Invalid status filter gives helpful message
         bad_inter = _make_interaction(alice)
         await bot.handle_my_requests_command(bad_inter, status="nonsense")
-        assert "Unknown status" in bad_inter.response.send_message.await_args.kwargs["content"]
+        assert (
+            "Unknown status"
+            in bad_inter.response.send_message.await_args.kwargs["content"]
+        )
 
         # Non-admin blocked from inspecting all users
         denied_inter = _make_interaction(alice)
         await bot.handle_admin_user_requests_command(denied_inter)
-        assert "Only designated admins" in denied_inter.response.send_message.await_args.kwargs["content"]
+        assert (
+            "Only designated admins"
+            in denied_inter.response.send_message.await_args.kwargs["content"]
+        )
 
         # Admin inspects rolling window totals (only alice inside 7d)
         admin = _make_user(100, "admin_bob")
         window_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(window_inter, all_time=False)
-        window_embed: discord.Embed = window_inter.followup.send.await_args.kwargs["embed"]
+        window_embed: discord.Embed = window_inter.followup.send.await_args.kwargs[
+            "embed"
+        ]
         assert "201" in (window_embed.description or "")
         assert "202" not in (window_embed.description or "")
 
         # Admin inspects all-time totals (both alice and bob)
         all_time_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(all_time_inter, all_time=True)
-        all_embed: discord.Embed = all_time_inter.followup.send.await_args.kwargs["embed"]
+        all_embed: discord.Embed = all_time_inter.followup.send.await_args.kwargs[
+            "embed"
+        ]
         assert "201" in (all_embed.description or "")
         assert "202" in (all_embed.description or "")
 
         # Admin inspects specific user
         target_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(target_inter, target_user=alice)
-        target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs["embed"]
+        target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs[
+            "embed"
+        ]
         assert "2 request(s), 32.0 GB" in (target_embed.fields[0].value or "")
         assert "Inception" in (target_embed.fields[1].value or "")
     finally:
@@ -335,7 +347,7 @@ async def test_pending_deletion_and_retained_do_not_count_toward_quota(
     async with Database(cfg.database.path) as db:
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201)
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
         # Pending, approved, and pending-approval requests do not count until downloading/completed
         for idx, st in enumerate(
@@ -392,7 +404,7 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201, "alice")
         admin = _make_user(100, "admin_bob")
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
         # Very old linked requests (180 and 90 days ago) still count when window_days == -1
         old_req = await db.create_request(
@@ -474,12 +486,16 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
 
         status_inter = _make_interaction(user)
         await bot.handle_status_command(status_inter)
-        status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs["embed"]
+        status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs[
+            "embed"
+        ]
         assert status_embed.footer.text == "Your Quota: 1/2 requests • 15.0/50.0 GB"
 
         target_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(target_inter, target_user=user)
-        target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs["embed"]
+        target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs[
+            "embed"
+        ]
         assert target_embed.fields[0].name == "Active Quota Usage"
         assert target_embed.fields[0].value == "1 request(s), 15.0 GB"
 
@@ -496,7 +512,7 @@ async def test_max_requests_only_ignores_gb_and_formats_footer_without_denominat
     async with Database(cfg.database.path) as db:
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201, "alice")
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
         await db.create_request(
             user_id=201,
@@ -547,7 +563,9 @@ async def test_max_requests_only_ignores_gb_and_formats_footer_without_denominat
 
         status_inter = _make_interaction(user)
         await bot.handle_status_command(status_inter)
-        status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs["embed"]
+        status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs[
+            "embed"
+        ]
         assert status_embed.footer.text == "Your 7d quota: 2/2 requests • 525.0 GB"
 
 
@@ -558,7 +576,7 @@ async def test_max_gb_only_allows_many_requests_and_formats_footer_without_denom
     async with Database(cfg.database.path) as db:
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201, "alice")
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
         for idx in range(1, 5):
             await db.create_request(
@@ -605,7 +623,7 @@ async def test_both_limits_disabled_allows_all_and_formats_plain_totals(
     async with Database(cfg.database.path) as db:
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201, "alice")
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
         await db.create_request(
             user_id=201,

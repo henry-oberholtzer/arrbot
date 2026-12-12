@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
 import inspect
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import discord
@@ -71,13 +71,16 @@ class DiscordConnectionError(RuntimeError):
 
 def build_invite_url(application_id: int, *, guild_id: int | None = None) -> str:
     """Build the Discord OAuth2 invite URL with the permissions arrbot requires."""
-    guild = discord.Object(id=guild_id) if guild_id is not None else discord.utils.MISSING
+    guild = (
+        discord.Object(id=guild_id) if guild_id is not None else discord.utils.MISSING
+    )
     return discord.utils.oauth_url(
         application_id,
         permissions=REQUIRED_BOT_PERMISSIONS,
         guild=guild,
         scopes=("bot", "applications.commands"),
     )
+
 
 INCOMPLETE_REQUEST_STATUSES = frozenset(
     {
@@ -137,7 +140,9 @@ def _build_requests_embeds(
 
     for idx, chunk in enumerate(chunks):
         field_name = (
-            f"Tracked Requests ({total_count})" if idx == 0 else "Tracked Requests (cont.)"
+            f"Tracked Requests ({total_count})"
+            if idx == 0
+            else "Tracked Requests (cont.)"
         )
         added_chars = len(field_name) + len(chunk)
         if current.fields and (
@@ -242,9 +247,7 @@ class ArrBot(commands.Bot):
         self.approvals = ApprovalWorkflow(
             bot=self, config=config, db=self.db, arr=self.arr
         )
-        self.poller = DownloadPoller(
-            bot=self, config=config, db=self.db, arr=self.arr
-        )
+        self.poller = DownloadPoller(bot=self, config=config, db=self.db, arr=self.arr)
         self.approval_dispatcher = approval_dispatcher or self.approvals.dispatch
         self._log = get_logger("bot")
         self._commands_registered = False
@@ -278,10 +281,13 @@ class ArrBot(commands.Bot):
         @request_group.command(name="movie", description="Request a movie on Radarr")
         @app_commands.describe(name="Movie title to search for")
         async def request_movie(interaction: discord.Interaction, name: str) -> None:
-            await self.handle_request_command(interaction, media_type="movie", name=name)
+            await self.handle_request_command(
+                interaction, media_type="movie", name=name
+            )
 
         @request_group.command(
-            name="remove", description="Remove one of your incomplete or pending requests"
+            name="remove",
+            description="Remove one of your incomplete or pending requests",
         )
         async def request_remove(interaction: discord.Interaction) -> None:
             await self.handle_remove_incomplete_command(interaction)
@@ -293,13 +299,15 @@ class ArrBot(commands.Bot):
         )
 
         @sync_group.command(
-            name="tv", description="Admin: sync Sonarr series tags with tracked requests"
+            name="tv",
+            description="Admin: sync Sonarr series tags with tracked requests",
         )
         async def request_sync_tv(interaction: discord.Interaction) -> None:
             await self.handle_request_sync_command(interaction, media_type="tv")
 
         @sync_group.command(
-            name="movie", description="Admin: sync Radarr movie tags with tracked requests"
+            name="movie",
+            description="Admin: sync Radarr movie tags with tracked requests",
         )
         async def request_sync_movie(interaction: discord.Interaction) -> None:
             await self.handle_request_sync_command(interaction, media_type="movie")
@@ -320,7 +328,8 @@ class ArrBot(commands.Bot):
             await self.handle_delete_command(interaction, media_type="movie", name=name)
 
         @app_commands.command(
-            name="status", description="View active downloads, completed media, and your requests"
+            name="status",
+            description="View active downloads, completed media, and your requests",
         )
         async def status_command(interaction: discord.Interaction) -> None:
             await self.handle_status_command(interaction)
@@ -337,16 +346,20 @@ class ArrBot(commands.Bot):
         )
 
         @requests_group.command(
-            name="me", description="View your own requests, statuses, and remaining quota"
+            name="me",
+            description="View your own requests, statuses, and remaining quota",
         )
-        @app_commands.describe(status="Optional status filter (e.g. downloading, completed)")
+        @app_commands.describe(
+            status="Optional status filter (e.g. downloading, completed)"
+        )
         async def requests_me(
             interaction: discord.Interaction, status: str | None = None
         ) -> None:
             await self.handle_my_requests_command(interaction, status=status)
 
         @requests_group.command(
-            name="users", description="Admin: view per-user request counts and GB totals"
+            name="users",
+            description="Admin: view per-user request counts and GB totals",
         )
         @app_commands.describe(
             user="Optional specific user to inspect",
@@ -755,7 +768,9 @@ class ArrBot(commands.Bot):
                 dup = DuplicateCheckResult(
                     library_item=lib_item, queue_item=dup.queue_item
                 )
-            in_progress = [r for r in active_reqs if r.status != RequestStatus.COMPLETED]
+            in_progress = [
+                r for r in active_reqs if r.status != RequestStatus.COMPLETED
+            ]
             return False, dup, in_progress
 
         if dup.library_item is not None and dup.library_item.has_file:
@@ -915,9 +930,8 @@ class ArrBot(commands.Bot):
             else None
         )
 
-        needs_approval = (
-            self.config.approvals.require_for_requests
-            and not is_admin(interaction.user, self.config)
+        needs_approval = self.config.approvals.require_for_requests and not is_admin(
+            interaction.user, self.config
         )
         if needs_approval:
             req = await self.db.create_request(
@@ -1152,9 +1166,7 @@ class ArrBot(commands.Bot):
             ),
             season_mode=request.season_mode,
             season_number=(
-                request.season_number
-                if request.season_mode == "season"
-                else None
+                request.season_number if request.season_mode == "season" else None
             ),
         )
         return any(other.id != request.id for other in others)
@@ -1181,8 +1193,10 @@ class ArrBot(commands.Bot):
                         queue_item.queue_id,
                         remove_from_client=True,
                     )
-            if season is not None and request.arr_id is not None and hasattr(
-                self.arr, "unmonitor_series_season"
+            if (
+                season is not None
+                and request.arr_id is not None
+                and hasattr(self.arr, "unmonitor_series_season")
             ):
                 await self.arr.unmonitor_series_season(request.arr_id, season)
 
@@ -1265,9 +1279,7 @@ class ArrBot(commands.Bot):
                     f"(#{approval.id}); you are no longer its owner."
                 )
 
-            await self.arr.delete_media(
-                request.media_type, arr_id, delete_files=True
-            )
+            await self.arr.delete_media(request.media_type, arr_id, delete_files=True)
             await self.db.update_request_status(request.id, RequestStatus.DELETED)
             log_media_deletion(
                 user_id=interaction.user.id,
@@ -1341,7 +1353,9 @@ class ArrBot(commands.Bot):
         query = name.strip()
         if not query:
             await _send_interaction_message(
-                interaction, "Please provide a non-empty title to delete.", ephemeral=True
+                interaction,
+                "Please provide a non-empty title to delete.",
+                ephemeral=True,
             )
             return
 
@@ -1363,7 +1377,8 @@ class ArrBot(commands.Bot):
             requester_id=interaction.user.id,
             items=matches,
             on_select=lambda inter, chosen: self._on_delete_selected(
-                inter, item=chosen  # type: ignore[arg-type]
+                inter,
+                item=chosen,  # type: ignore[arg-type]
             ),
             placeholder=f"Select a {'movie' if media_type == 'movie' else 'TV series'} to delete...",
         )
@@ -1394,9 +1409,8 @@ class ArrBot(commands.Bot):
         self, interaction: discord.Interaction, item: LibraryItem
     ) -> None:
         """Execute deletion or queue it for admin approval."""
-        needs_approval = (
-            self.config.approvals.require_for_deletions
-            and not is_admin(interaction.user, self.config)
+        needs_approval = self.config.approvals.require_for_deletions and not is_admin(
+            interaction.user, self.config
         )
         active_reqs = await self.db.find_active_requests(
             media_type=item.media_type, external_id=item.external_id
@@ -1457,12 +1471,16 @@ class ArrBot(commands.Bot):
             await interaction.response.defer(ephemeral=True)
 
         overview = await self.arr.get_status_overview()
-        user_requests = await self.db.list_requests(user_id=interaction.user.id, limit=10)
+        user_requests = await self.db.list_requests(
+            user_id=interaction.user.id, limit=10
+        )
         usage = await self.db.get_user_quota_usage(
             interaction.user.id, window_days=self.config.quotas.effective_window_days
         )
 
-        embed = discord.Embed(title="Media Status Overview", color=discord.Color.blurple())
+        embed = discord.Embed(
+            title="Media Status Overview", color=discord.Color.blurple()
+        )
 
         if overview.incomplete:
             queue_lines = [
@@ -1536,7 +1554,9 @@ class ArrBot(commands.Bot):
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
 
-        target_user_id = None if is_admin(interaction.user, self.config) else interaction.user.id
+        target_user_id = (
+            None if is_admin(interaction.user, self.config) else interaction.user.id
+        )
         all_requests = await self.db.list_requests(user_id=target_user_id, limit=50)
         incomplete = [
             req for req in all_requests if req.status in INCOMPLETE_REQUEST_STATUSES
@@ -1567,7 +1587,10 @@ class ArrBot(commands.Bot):
         self, interaction: discord.Interaction, request: MediaRequest
     ) -> None:
         """Cancel a selected incomplete request in queue and database."""
-        if not is_admin(interaction.user, self.config) and request.user_id != interaction.user.id:
+        if (
+            not is_admin(interaction.user, self.config)
+            and request.user_id != interaction.user.id
+        ):
             await _edit_or_send(
                 interaction,
                 "You can only remove your own incomplete requests.",
@@ -1708,9 +1731,13 @@ class ArrBot(commands.Bot):
                 color=discord.Color.teal(),
             )
             usage_label = (
-                "Rolling Window Usage" if effective_window is not None else "Active Quota Usage"
+                "Rolling Window Usage"
+                if effective_window is not None
+                else "Active Quota Usage"
             )
-            window_suffix = f" over {effective_window}d" if effective_window is not None else ""
+            window_suffix = (
+                f" over {effective_window}d" if effective_window is not None else ""
+            )
             embed.add_field(
                 name=usage_label,
                 value=(
@@ -1818,9 +1845,8 @@ class ArrBot(commands.Bot):
         season_number: int | None = None,
     ) -> bool:
         for q in queue_items:
-            matches_media = (
-                q.arr_id == item.arr_id
-                or (q.external_id is not None and q.external_id == item.external_id)
+            matches_media = q.arr_id == item.arr_id or (
+                q.external_id is not None and q.external_id == item.external_id
             )
             if not matches_media:
                 continue
@@ -1924,7 +1950,8 @@ class ArrBot(commands.Bot):
                     (
                         s.season_number
                         for s in item.seasons
-                        if s.season_number >= 1 and (s.episode_count > 0 or s.has_any_file)
+                        if s.season_number >= 1
+                        and (s.episode_count > 0 or s.has_any_file)
                     ),
                     default=0,
                 )
@@ -2003,9 +2030,10 @@ class ArrBot(commands.Bot):
                     matched_members[member.id] = str(member)
 
             if matched_members:
-                if has_unclaimed:
-                    if await self.arr.untag_label(media_type, item.arr_id, "unclaimed"):
-                        unclaimed_removed += 1
+                if has_unclaimed and await self.arr.untag_label(
+                    media_type, item.arr_id, "unclaimed"
+                ):
+                    unclaimed_removed += 1
                 for uid, uname in matched_members.items():
                     skipped_existing += await self._sync_matched_item_requests(
                         media_type=media_type,
@@ -2015,9 +2043,12 @@ class ArrBot(commands.Bot):
                         queue_items=queue_items,
                         created_counts=created_counts,
                     )
-            elif not lookup_failed and not has_unclaimed:
-                if await self.arr.tag_label(media_type, item.arr_id, "unclaimed"):
-                    unclaimed_added += 1
+            elif (
+                not lookup_failed
+                and not has_unclaimed
+                and await self.arr.tag_label(media_type, item.arr_id, "unclaimed")
+            ):
+                unclaimed_added += 1
 
         service_name = "Radarr" if media_type == "movie" else "Sonarr"
         total_created = sum(created_counts.values())
@@ -2242,9 +2273,7 @@ class ArrBot(commands.Bot):
         if from_component:
             await _edit_or_send(interaction, confirmation, view=None)
         else:
-            await _send_interaction_message(
-                interaction, confirmation, ephemeral=True
-            )
+            await _send_interaction_message(interaction, confirmation, ephemeral=True)
 
     def _build_admin_mentions(self) -> str:
         """Build Discord mention string preferring admin roles over individual admin IDs."""
@@ -2407,8 +2436,12 @@ class ArrBot(commands.Bot):
             prefer_channel=False,
         )
 
-        note_suffix = f" Note: {resolved.resolution_note}" if resolved.resolution_note else ""
-        delivery_suffix = "" if notified else " (Reporter notification could not be delivered.)"
+        note_suffix = (
+            f" Note: {resolved.resolution_note}" if resolved.resolution_note else ""
+        )
+        delivery_suffix = (
+            "" if notified else " (Reporter notification could not be delivered.)"
+        )
         await _send_interaction_message(
             interaction,
             f"Resolved report **#{resolved.id}** for **{resolved.title}**.{note_suffix}{delivery_suffix}",

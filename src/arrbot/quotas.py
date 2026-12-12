@@ -52,9 +52,7 @@ class QuotaService:
             else None
         )
         rem_gb = (
-            max(0.0, round(max_gb - usage.total_gb, 2))
-            if max_gb is not None
-            else None
+            max(0.0, round(max_gb - usage.total_gb, 2)) if max_gb is not None else None
         )
         return rem_reqs, rem_gb
 
@@ -88,11 +86,12 @@ class QuotaService:
                 remaining_gb=rem_gb,
             )
 
-        if (
-            max_requests is not None
-            and usage.request_count + 1 > max_requests
-        ):
-            scope = f"requests in the last {window} days" if window is not None else "active requests"
+        if max_requests is not None and usage.request_count + 1 > max_requests:
+            scope = (
+                f"requests in the last {window} days"
+                if window is not None
+                else "active requests"
+            )
             return QuotaDecision(
                 allowed=False,
                 bypassed=False,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -41,7 +41,7 @@ async def test_schema_initialization_is_idempotent(tmp_path: Path) -> None:
 
 
 async def test_request_crud_and_filtering(db: Database) -> None:
-    t0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    t0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
     r1 = await db.create_request(
         user_id=101,
         username="alice",
@@ -178,7 +178,7 @@ async def test_approval_lifecycle_and_double_resolution_guard(db: Database) -> N
     )
     assert [a.id for a in pending_deletes] == [a_del.id]
 
-    decided_at = datetime(2026, 12, 8, 20, 0, tzinfo=timezone.utc)
+    decided_at = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
     resolved = await db.resolve_approval(
         a_req.id,
         decision=ApprovalStatus.APPROVED,
@@ -196,9 +196,7 @@ async def test_approval_lifecycle_and_double_resolution_guard(db: Database) -> N
         )
 
     assert (
-        await db.resolve_approval(
-            9999, decision=ApprovalStatus.DENIED, decided_by=999
-        )
+        await db.resolve_approval(9999, decision=ApprovalStatus.DENIED, decided_by=999)
         is None
     )
 
@@ -211,7 +209,7 @@ async def test_approval_lifecycle_and_double_resolution_guard(db: Database) -> N
 
 
 async def test_rolling_window_quota_and_user_counts(db: Database) -> None:
-    now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
     # Inside 7-day window (counts toward quota)
     await db.create_request(
@@ -312,7 +310,9 @@ async def test_rolling_window_quota_and_user_counts(db: Database) -> None:
     assert alice_disabled.window_days is None
 
     disabled_counts = await db.get_all_user_request_counts(window_days=-1, now=now)
-    assert [(u.user_id, u.request_count, u.total_gb, u.window_days) for u in disabled_counts] == [
+    assert [
+        (u.user_id, u.request_count, u.total_gb, u.window_days) for u in disabled_counts
+    ] == [
         (10, 3, pytest.approx(75.5), None),
         (20, 1, pytest.approx(30.0), None),
     ]
@@ -362,7 +362,7 @@ async def test_validation_errors(db: Database) -> None:
 
 
 async def test_get_oldest_counted_request(db: Database) -> None:
-    now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
     assert await db.get_oldest_counted_request(10, window_days=7, now=now) is None
 
@@ -433,7 +433,9 @@ async def test_get_oldest_counted_request(db: Database) -> None:
         await db.get_oldest_counted_request(10, window_days=-2)
 
 
-async def test_poster_url_persistence_and_legacy_schema_migration(tmp_path: Path) -> None:
+async def test_poster_url_persistence_and_legacy_schema_migration(
+    tmp_path: Path,
+) -> None:
     import aiosqlite
 
     legacy_db_path = tmp_path / "legacy.db"
@@ -585,7 +587,9 @@ async def test_season_scoped_requests_approvals_and_milestones(db: Database) -> 
         baseline_season_number=2,
     )
 
-    assert [r.id for r in await db.find_active_requests(media_type="tv", external_id=371980)] == [
+    assert [
+        r.id for r in await db.find_active_requests(media_type="tv", external_id=371980)
+    ] == [
         s1.id,
         s2.id,
         fut.id,
@@ -721,7 +725,7 @@ async def test_legacy_database_migrates_season_columns(tmp_path: Path) -> None:
 
 
 async def test_media_report_lifecycle_and_validation(db: Database) -> None:
-    t0 = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    t0 = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
     report = await db.create_report(
         reporter_id=101,
         reporter_name="alice",
@@ -776,7 +780,9 @@ async def test_media_report_lifecycle_and_validation(db: Database) -> None:
     assert resolved.resolution_note == "Replaced release with WEB-DL"
     assert resolved.resolved_at == t1
 
-    assert [r.id for r in await db.list_reports(status=ReportStatus.OPEN)] == [second.id]
+    assert [r.id for r in await db.list_reports(status=ReportStatus.OPEN)] == [
+        second.id
+    ]
     assert [r.id for r in await db.list_reports(status=ReportStatus.RESOLVED)] == [
         report.id
     ]

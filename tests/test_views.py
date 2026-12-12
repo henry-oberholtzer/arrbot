@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -87,7 +87,9 @@ async def test_tv_request_confirm_view_shows_and_updates_season_dropdown() -> No
     ) -> None:
         submitted.append((item, season))
 
-    view = RequestConfirmView(requester_id=50, items=[show1, show2], on_submit=_on_submit)
+    view = RequestConfirmView(
+        requester_id=50, items=[show1, show2], on_submit=_on_submit
+    )
 
     assert view.select.row == 0
     assert view.season_select is not None
@@ -96,7 +98,12 @@ async def test_tv_request_confirm_view_shows_and_updates_season_dropdown() -> No
     assert view.cancel_button.row == 2
 
     # Show 1 (< 24 seasons, continuing): Future Seasons at top, then descending (2, 1, 0)
-    assert [opt.value for opt in view.season_select.options] == ["future", "2", "1", "0"]
+    assert [opt.value for opt in view.season_select.options] == [
+        "future",
+        "2",
+        "1",
+        "0",
+    ]
     assert all(opt.description is None for opt in view.season_select.options)
     # Default picks first incomplete regular season (Season 2)
     assert view.selected_season == SeasonSelection(season_number=2)
@@ -135,14 +142,16 @@ async def test_tv_request_confirm_view_shows_and_updates_season_dropdown() -> No
     assert submitted == [(show2, SeasonSelection(season_number=1))]
 
 
-async def test_tv_season_dropdown_truncates_over_24_seasons_and_keeps_season_0_under_24() -> None:
+async def test_tv_season_dropdown_truncates_over_24_seasons_and_keeps_season_0_under_24() -> (
+    None
+):
     async def _noop(inter, item, season) -> None:
         return None
 
     # 23 seasons including Season 0 (< 24): Future Seasons at top, then 22..0 = 24 options
     under_24 = _tv_result(
         status="continuing",
-        seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(0, 23)),
+        seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(23)),
     )
     view_under = RequestConfirmView(requester_id=1, items=[under_24], on_submit=_noop)
     assert view_under.season_select is not None
@@ -153,7 +162,7 @@ async def test_tv_season_dropdown_truncates_over_24_seasons_and_keeps_season_0_u
     # 30 seasons (0..29) + continuing: Future Seasons at top, then most recent 24 descending (29..6) = 25 options
     over_24 = _tv_result(
         status="continuing",
-        seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(0, 30)),
+        seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(30)),
     )
     view_over = RequestConfirmView(requester_id=1, items=[over_24], on_submit=_noop)
     assert view_over.season_select is not None
@@ -164,9 +173,11 @@ async def test_tv_season_dropdown_truncates_over_24_seasons_and_keeps_season_0_u
     # 30 seasons + ended: most recent 24 descending (29..6) and omits Future Seasons
     ended_over_24 = _tv_result(
         status="ended",
-        seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(0, 30)),
+        seasons=tuple(SeasonInfo(n, False, 10, 0, 10, 0.0) for n in range(30)),
     )
-    view_ended = RequestConfirmView(requester_id=1, items=[ended_over_24], on_submit=_noop)
+    view_ended = RequestConfirmView(
+        requester_id=1, items=[ended_over_24], on_submit=_noop
+    )
     assert view_ended.season_select is not None
     assert [opt.value for opt in view_ended.season_select.options] == [
         str(n) for n in range(29, 5, -1)
@@ -210,7 +221,9 @@ async def test_movie_request_confirm_view_has_no_season_dropdown() -> None:
         arr_id=None,
         raw={"tmdbId": 27206, "title": "No Poster Movie"},
     )
-    assert build_media_preview_embed(no_poster_movie).footer.text == "No poster available"
+    assert (
+        build_media_preview_embed(no_poster_movie).footer.text == "No poster available"
+    )
 
     no_poster_tv = MediaSearchResult(
         media_type="tv",
@@ -240,7 +253,7 @@ def test_build_completion_embed_includes_season_label_when_provided() -> None:
 
 
 def test_build_report_embed_open_and_resolved_states() -> None:
-    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
     open_report = MediaReport(
         id=42,
         reporter_id=101,
@@ -281,7 +294,7 @@ def test_build_report_embed_open_and_resolved_states() -> None:
         channel_id=8001,
         resolved_by=999,
         resolution_note="Swapped release",
-        resolved_at=datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc),
+        resolved_at=datetime(2026, 12, 10, 14, 0, tzinfo=UTC),
         created_at=created_at,
     )
     resolved_embed = build_report_embed(resolved_report, resolved_by="admin (<@999>)")

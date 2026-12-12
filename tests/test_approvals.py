@@ -115,7 +115,9 @@ async def test_dispatch_sends_to_notification_channel_and_persists_message_ids(
         arr = _make_mock_arr()
         channel = SimpleNamespace(
             id=8888,
-            send=AsyncMock(return_value=SimpleNamespace(id=77777, channel=SimpleNamespace(id=8888))),
+            send=AsyncMock(
+                return_value=SimpleNamespace(id=77777, channel=SimpleNamespace(id=8888))
+            ),
         )
         bot = SimpleNamespace(
             add_view=MagicMock(),
@@ -222,7 +224,10 @@ async def test_unauthorized_user_cannot_approve_or_deny(tmp_path: Path) -> None:
         await view.approve_button.callback(non_admin_inter)
 
         non_admin_inter.response.send_message.assert_awaited_once()
-        assert "Only designated admins" in non_admin_inter.response.send_message.await_args.args[0]
+        assert (
+            "Only designated admins"
+            in non_admin_inter.response.send_message.await_args.args[0]
+        )
         arr.add_media.assert_not_awaited()
 
         still_pending = await db.get_approval(approval.id)
@@ -808,7 +813,9 @@ async def test_approve_tv_season_request_on_existing_and_new_series(
             season_mode="future",
         )
         view_f = ApprovalView(approval_id=app_f.id, workflow=workflow)
-        await view_f.approve_button.callback(_make_interaction(_make_user(100, "admin")))
+        await view_f.approve_button.callback(
+            _make_interaction(_make_user(100, "admin"))
+        )
 
         arr.add_media.assert_awaited_once()
         assert arr.add_media.await_args.kwargs["requester_id"] == 201

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import TextIO
 
 from arrbot.config import LoggingConfig
@@ -60,7 +60,11 @@ def setup_logging(
 
 def _format_fields(fields: dict[str, object]) -> str:
     """Format non-None structured metadata fields as key=value pairs."""
-    parts = [f"{key}={value!r}" if isinstance(value, str) else f"{key}={value}" for key, value in fields.items() if value is not None]
+    parts = [
+        f"{key}={value!r}" if isinstance(value, str) else f"{key}={value}"
+        for key, value in fields.items()
+        if value is not None
+    ]
     return " ".join(parts)
 
 

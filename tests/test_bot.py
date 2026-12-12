@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
-from discord import app_commands
 import pytest
+from discord import app_commands
 
 from arrbot.arr_service import (
     ArrServiceError,
@@ -280,7 +281,10 @@ async def test_request_movie_search_and_direct_submit(make_bot) -> None:
     stranger_submit_inter = _make_interaction(_make_user(999, "stranger"))
     await view.submit_button.callback(stranger_submit_inter)
     stranger_submit_inter.response.send_message.assert_awaited_once()
-    assert "Only the user" in stranger_submit_inter.response.send_message.await_args.args[0]
+    assert (
+        "Only the user"
+        in stranger_submit_inter.response.send_message.await_args.args[0]
+    )
 
     # Requester clicks Submit to confirm the request
     submit_inter = _make_interaction(user)
@@ -379,7 +383,9 @@ async def test_request_switching_options_updates_poster_before_submit(make_bot) 
     view.select._values = ["2"]
     await view.select.callback(pick3_inter)
     arr.add_media.assert_not_awaited()
-    pick3_embed: discord.Embed = pick3_inter.response.edit_message.await_args.kwargs["embed"]
+    pick3_embed: discord.Embed = pick3_inter.response.edit_message.await_args.kwargs[
+        "embed"
+    ]
     assert pick3_embed.title == "Dune Documentary (2013)"
     assert pick3_embed.image.url is None
     assert [opt.default for opt in view.select.options] == [False, False, True]
@@ -389,7 +395,9 @@ async def test_request_switching_options_updates_poster_before_submit(make_bot) 
     view.select._values = ["1"]
     await view.select.callback(pick2_inter)
     arr.add_media.assert_not_awaited()
-    pick2_embed: discord.Embed = pick2_inter.response.edit_message.await_args.kwargs["embed"]
+    pick2_embed: discord.Embed = pick2_inter.response.edit_message.await_args.kwargs[
+        "embed"
+    ]
     assert pick2_embed.title == "Dune (1984)"
     assert pick2_embed.image.url == "https://img/dune1984.jpg"
     assert [opt.default for opt in view.select.options] == [False, True, False]
@@ -602,7 +610,10 @@ async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
     assert pending[0].title == "Severance"
     reqs = await db.list_requests(user_id=201)
     assert reqs[0].status == RequestStatus.PENDING_APPROVAL
-    assert "admin approval" in submit_inter.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "admin approval"
+        in submit_inter.response.edit_message.await_args.kwargs["content"]
+    )
 
 
 async def test_request_rejects_duplicate_and_quota_exceeded(make_bot) -> None:
@@ -645,13 +656,19 @@ async def test_request_rejects_duplicate_and_quota_exceeded(make_bot) -> None:
         raw={"tmdbId": 27205, "title": "Inception"},
     )
     await bot._on_request_selected(dup_inter, media_type="movie", result=item)
-    assert "already in the library" in dup_inter.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "already in the library"
+        in dup_inter.response.edit_message.await_args.kwargs["content"]
+    )
 
     # Quota exceeded (already 1/1 requests)
     arr.check_duplicate.return_value = DuplicateCheckResult()
     quota_inter = _make_interaction(user)
     await bot._on_request_selected(quota_inter, media_type="movie", result=item)
-    assert "Request limit reached" in quota_inter.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "Request limit reached"
+        in quota_inter.response.edit_message.await_args.kwargs["content"]
+    )
     arr.add_media.assert_not_awaited()
 
 
@@ -679,7 +696,9 @@ async def test_delete_flow_confirm_and_approval_routing(make_bot) -> None:
     select_view.select._values = ["0"]
     await select_view.select.callback(pick_inter)
 
-    confirm_view: ConfirmDeleteView = pick_inter.response.edit_message.await_args.kwargs["view"]
+    confirm_view: ConfirmDeleteView = (
+        pick_inter.response.edit_message.await_args.kwargs["view"]
+    )
     assert isinstance(confirm_view, ConfirmDeleteView)
 
     confirm_inter = _make_interaction(regular)
@@ -764,7 +783,9 @@ async def test_status_command_builds_embed(make_bot) -> None:
     assert "1/5 requests" in (embed.footer.text or "")
 
 
-async def test_remove_incomplete_command_cancels_queue_db_and_approval(make_bot) -> None:
+async def test_remove_incomplete_command_cancels_queue_db_and_approval(
+    make_bot,
+) -> None:
     bot, arr, db, _ = await make_bot()
     req_incomplete = await db.create_request(
         user_id=201,
@@ -844,12 +865,18 @@ async def test_global_app_command_error_handler(make_bot) -> None:
     assert "radarr" in inter2.response.send_message.await_args.kwargs["content"]
 
     inter3 = _make_interaction(_make_user(201), command_name="status")
-    unexpected = app_commands.CommandInvokeError(MagicMock(), RuntimeError("unexpected"))
+    unexpected = app_commands.CommandInvokeError(
+        MagicMock(), RuntimeError("unexpected")
+    )
     await bot.on_app_command_error(inter3, unexpected)
-    assert "unexpected error" in inter3.response.send_message.await_args.kwargs["content"]
+    assert (
+        "unexpected error" in inter3.response.send_message.await_args.kwargs["content"]
+    )
 
 
-async def test_max_requests_prompts_remove_oldest_and_cancel_keeps_state(make_bot) -> None:
+async def test_max_requests_prompts_remove_oldest_and_cancel_keeps_state(
+    make_bot,
+) -> None:
     bot, arr, db, _ = await make_bot(max_requests=1, max_gb=50.0)
     oldest = await db.create_request(
         user_id=201,
@@ -892,7 +919,10 @@ async def test_max_requests_prompts_remove_oldest_and_cancel_keeps_state(make_bo
     # Cancel keeps oldest intact and does not submit new item
     cancel_inter = _make_interaction(user)
     await view.cancel_button.callback(cancel_inter)
-    assert "left unchanged" in cancel_inter.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "left unchanged"
+        in cancel_inter.response.edit_message.await_args.kwargs["content"]
+    )
     arr.delete_media.assert_not_awaited()
     arr.add_media.assert_not_awaited()
     assert (await db.get_request(oldest.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
@@ -938,7 +968,9 @@ async def test_max_requests_confirm_immediate_removal_auto_submits(make_bot) -> 
     user = _make_user(201, "alice")
     inter = _make_interaction(user)
     await bot._on_request_selected(inter, media_type="movie", result=new_item)
-    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs["view"]
+    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs[
+        "view"
+    ]
 
     confirm_inter = _make_interaction(user)
     await view.confirm_button.callback(confirm_inter)
@@ -951,8 +983,7 @@ async def test_max_requests_confirm_immediate_removal_auto_submits(make_bot) -> 
 
     alice_reqs = await db.list_requests(user_id=201)
     assert any(
-        r.title == "Inception" and r.status == RequestStatus.PENDING
-        for r in alice_reqs
+        r.title == "Inception" and r.status == RequestStatus.PENDING for r in alice_reqs
     )
     msg = confirm_inter.response.edit_message.await_args.kwargs["content"]
     assert "Deleted your oldest request **Old Flick**" in msg
@@ -1001,7 +1032,9 @@ async def test_max_requests_deletion_approval_releases_ownership_and_auto_submit
     user = _make_user(201, "alice")
     inter = _make_interaction(user)
     await bot._on_request_selected(inter, media_type="movie", result=new_item)
-    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs["view"]
+    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs[
+        "view"
+    ]
 
     confirm_inter = _make_interaction(user)
     await view.confirm_button.callback(confirm_inter)
@@ -1065,7 +1098,9 @@ async def test_max_requests_remove_oldest_still_enforces_gb_limit(make_bot) -> N
     user = _make_user(201, "alice")
     inter = _make_interaction(user)
     await bot._on_request_selected(inter, media_type="movie", result=huge_item)
-    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs["view"]
+    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs[
+        "view"
+    ]
 
     confirm_inter = _make_interaction(user)
     await view.confirm_button.callback(confirm_inter)
@@ -1128,7 +1163,9 @@ async def test_setup_hook_verifies_gateway_when_logged_in(
         "application",
         property(lambda self: SimpleNamespace(id=1234567890)),
     )
-    bot.http.get_bot_gateway = AsyncMock(return_value=(1, "wss://gateway.discord.gg", {}))
+    bot.http.get_bot_gateway = AsyncMock(
+        return_value=(1, "wss://gateway.discord.gg", {})
+    )
     bot.tree.sync = AsyncMock(return_value=[])
 
     await bot.setup_hook()
@@ -1167,17 +1204,26 @@ async def test_request_commands_restricted_to_notification_channel(make_bot) -> 
     user = _make_user(201, "alice")
 
     # Wrong channel -> rejected ephemerally with channel mention and auto-dismiss
-    wrong_movie_inter = _make_interaction(user, command_name="request movie", channel_id=1111)
-    await bot.handle_request_command(wrong_movie_inter, media_type="movie", name="Inception")
+    wrong_movie_inter = _make_interaction(
+        user, command_name="request movie", channel_id=1111
+    )
+    await bot.handle_request_command(
+        wrong_movie_inter, media_type="movie", name="Inception"
+    )
     wrong_kwargs = wrong_movie_inter.response.send_message.await_args.kwargs
     assert "<#8888>" in wrong_kwargs["content"]
     assert wrong_kwargs["ephemeral"] is True
     assert wrong_kwargs["delete_after"] == REQUEST_DISMISS_AFTER_SECONDS
     arr.search.assert_not_awaited()
 
-    wrong_remove_inter = _make_interaction(user, command_name="request remove", channel_id=1111)
+    wrong_remove_inter = _make_interaction(
+        user, command_name="request remove", channel_id=1111
+    )
     await bot.handle_remove_incomplete_command(wrong_remove_inter)
-    assert "<#8888>" in wrong_remove_inter.response.send_message.await_args.kwargs["content"]
+    assert (
+        "<#8888>"
+        in wrong_remove_inter.response.send_message.await_args.kwargs["content"]
+    )
 
     # Correct channel -> allowed
     arr.search.return_value = []
@@ -1189,7 +1235,9 @@ async def test_request_commands_restricted_to_notification_channel(make_bot) -> 
     followup_msg.delete.assert_awaited_once_with(delay=REQUEST_DISMISS_AFTER_SECONDS)
 
 
-async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(make_bot) -> None:
+async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(
+    make_bot,
+) -> None:
     bot, arr, db, _ = await make_bot()
     search_item = MediaSearchResult(
         media_type="movie",
@@ -1255,7 +1303,9 @@ async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(make_b
     assert "delete_after" not in me_inter.followup.send.await_args.kwargs
     me_msg.delete.assert_not_awaited()
 
-    admin_inter = _make_interaction(_make_user(100, "admin_bob"), command_name="requests users")
+    admin_inter = _make_interaction(
+        _make_user(100, "admin_bob"), command_name="requests users"
+    )
     admin_msg = SimpleNamespace(delete=AsyncMock())
     admin_inter.followup.send = AsyncMock(return_value=admin_msg)
     await bot.handle_admin_user_requests_command(admin_inter)
@@ -1314,7 +1364,10 @@ async def test_completed_request_double_checked_against_arr_reconciles_stale_db(
     stale_after = await db.get_request(stale.id)
     assert stale_after is not None
     assert stale_after.status == RequestStatus.DELETED
-    assert "Requested **Inception** successfully!" in inter.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "Requested **Inception** successfully!"
+        in inter.response.edit_message.await_args.kwargs["content"]
+    )
 
     # If Radarr confirms it IS present with has_file=True, request is blocked and DB stays COMPLETED
     arr.add_media.reset_mock()
@@ -1343,7 +1396,10 @@ async def test_completed_request_double_checked_against_arr_reconciles_stale_db(
     )
     inter2 = _make_interaction(_make_user(203, "carol"))
     await bot._on_request_selected(inter2, media_type="movie", result=item)
-    assert "already in the library" in inter2.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "already in the library"
+        in inter2.response.edit_message.await_args.kwargs["content"]
+    )
     arr.add_media.assert_not_awaited()
     assert (await db.get_request(completed.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
 
@@ -1393,7 +1449,10 @@ async def test_existing_library_item_without_file_triggers_search_option_b(
 
     arr.add_media.assert_not_awaited()
     arr.search_existing.assert_awaited_once_with("movie", 19)
-    assert "Triggered search for **Dune**" in inter.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "Triggered search for **Dune**"
+        in inter.response.edit_message.await_args.kwargs["content"]
+    )
     assert (await db.get_request(stale.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
     bob_reqs = await db.list_requests(user_id=202)
     assert len(bob_reqs) == 1
@@ -1450,17 +1509,26 @@ async def test_multiple_users_can_request_same_item_and_safe_cancel_delete(
     # Alice and Bob both request the same show while downloading
     inter_a = _make_interaction(alice)
     await bot._on_request_selected(inter_a, media_type="tv", result=item)
-    assert "Added you to the active download" in inter_a.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "Added you to the active download"
+        in inter_a.response.edit_message.await_args.kwargs["content"]
+    )
 
     # Alice requesting again is rejected
     inter_a_dup = _make_interaction(alice)
     await bot._on_request_selected(inter_a_dup, media_type="tv", result=item)
-    assert "You already have an active request" in inter_a_dup.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "You already have an active request"
+        in inter_a_dup.response.edit_message.await_args.kwargs["content"]
+    )
 
     # Bob requesting succeeds
     inter_b = _make_interaction(bob)
     await bot._on_request_selected(inter_b, media_type="tv", result=item)
-    assert "Added you to the active download" in inter_b.response.edit_message.await_args.kwargs["content"]
+    assert (
+        "Added you to the active download"
+        in inter_b.response.edit_message.await_args.kwargs["content"]
+    )
 
     active_reqs = await db.find_active_requests(media_type="tv", external_id=371980)
     assert [r.user_id for r in active_reqs] == [201, 202]
@@ -1547,7 +1615,9 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
     assert "/resolve" not in content
 
 
-async def test_help_command_shows_admin_commands_for_admin_user_and_role(make_bot) -> None:
+async def test_help_command_shows_admin_commands_for_admin_user_and_role(
+    make_bot,
+) -> None:
     bot, _, _, _ = await make_bot(require_for_deletions=True)
 
     for admin in (
@@ -1606,7 +1676,9 @@ async def test_requests_me_excludes_deleted_requests(make_bot) -> None:
 
     deleted_filter_inter = _make_interaction(user, command_name="requests me")
     await bot.handle_my_requests_command(deleted_filter_inter, status="deleted")
-    filtered_embed: discord.Embed = deleted_filter_inter.followup.send.await_args.kwargs["embed"]
+    filtered_embed: discord.Embed = (
+        deleted_filter_inter.followup.send.await_args.kwargs["embed"]
+    )
     assert filtered_embed.fields[0].name == "Tracked Requests (0)"
     assert filtered_embed.fields[0].value == "No matching requests found."
 
@@ -1632,7 +1704,9 @@ async def test_requests_me_shows_all_requests_and_chunks_for_discord_limits(
     me_inter = _make_interaction(user, command_name="requests me")
     await bot.handle_my_requests_command(me_inter)
 
-    sent_embeds = [call.kwargs["embed"] for call in me_inter.followup.send.await_args_list]
+    sent_embeds = [
+        call.kwargs["embed"] for call in me_inter.followup.send.await_args_list
+    ]
     assert len(sent_embeds) == 1
     embed = sent_embeds[0]
     assert embed.fields[0].name == "Tracked Requests (25)"
@@ -1664,7 +1738,9 @@ async def test_requests_me_paginates_across_multiple_embeds_when_very_large(
     me_inter = _make_interaction(user, command_name="requests me")
     await bot.handle_my_requests_command(me_inter)
 
-    sent_embeds = [call.kwargs["embed"] for call in me_inter.followup.send.await_args_list]
+    sent_embeds = [
+        call.kwargs["embed"] for call in me_inter.followup.send.await_args_list
+    ]
     assert len(sent_embeds) >= 2
     assert sent_embeds[0].title == "Your Requests"
     assert sent_embeds[0].fields[0].name == "Tracked Requests (110)"
@@ -1755,7 +1831,9 @@ async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_l
     )
     assert arr.request_series_season.await_count == 2
     reqs = await db.list_requests(user_id=201)
-    assert [(r.season_mode, r.season_number, r.baseline_season_number) for r in reqs] == [
+    assert [
+        (r.season_mode, r.season_number, r.baseline_season_number) for r in reqs
+    ] == [
         ("future", None, 2),
         ("season", 2, None),
     ]
@@ -1876,9 +1954,7 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
         season_number=3,
     )
     arr.find_in_queue.return_value = None
-    release_msg = await bot._remove_oldest_request(
-        _make_interaction(user), s3_req
-    )
+    release_msg = await bot._remove_oldest_request(_make_interaction(user), s3_req)
     assert "kept for other requester" in release_msg
     arr.delete_media.assert_not_awaited()
     assert (await db.get_request(s3_req.id)).status == RequestStatus.RETAINED  # type: ignore[union-attr]
@@ -1913,7 +1989,9 @@ async def test_multi_user_movie_request_tags_all_requesters_in_radarr(make_bot) 
     bob = _make_user(202, "bob")
 
     # Alice submits movie -> add_media receives requester_id=201
-    await bot._on_request_selected(_make_interaction(alice), media_type="movie", result=movie)
+    await bot._on_request_selected(
+        _make_interaction(alice), media_type="movie", result=movie
+    )
     arr.add_media.assert_awaited_once_with(
         "movie", movie, skip_duplicate_check=True, requester_id=201
     )
@@ -1936,13 +2014,17 @@ async def test_multi_user_movie_request_tags_all_requesters_in_radarr(make_bot) 
             timeleft="00:05:00",
         ),
     )
-    await bot._on_request_selected(_make_interaction(bob), media_type="movie", result=movie)
+    await bot._on_request_selected(
+        _make_interaction(bob), media_type="movie", result=movie
+    )
     arr.tag_requester.assert_awaited_once_with("movie", 77, 202)
-    assert len(await db.find_active_requests(media_type="movie", external_id=27205)) == 2
+    assert (
+        len(await db.find_active_requests(media_type="movie", external_id=27205)) == 2
+    )
 
 
 async def test_multi_user_tv_request_tags_all_requesters_in_sonarr(make_bot) -> None:
-    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    bot, arr, _db, _ = await make_bot(require_for_requests=False)
     show = MediaSearchResult(
         media_type="tv",
         external_id=371980,
@@ -1954,7 +2036,10 @@ async def test_multi_user_tv_request_tags_all_requesters_in_sonarr(make_bot) -> 
         in_library=False,
         arr_id=None,
         raw={"tvdbId": 371980, "title": "Severance"},
-        seasons=(SeasonInfo(1, False, 9, 0, 9, 0.0), SeasonInfo(2, False, 10, 0, 10, 0.0)),
+        seasons=(
+            SeasonInfo(1, False, 9, 0, 9, 0.0),
+            SeasonInfo(2, False, 10, 0, 10, 0.0),
+        ),
         series_status="continuing",
     )
     arr.add_media.return_value = LibraryItem(
@@ -2026,7 +2111,9 @@ async def test_request_sync_movie_permissions_channel_reconcile_and_unclaimed(
     async def _fetch_member(uid: int):
         if uid == 202:
             return bob
-        raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "unknown")
+        raise discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "unknown"
+        )
 
     guild = SimpleNamespace(
         id=999,
@@ -2037,12 +2124,17 @@ async def test_request_sync_movie_permissions_channel_reconcile_and_unclaimed(
     # Non-admin rejected
     non_admin_inter = _make_interaction(regular, channel_id=8888, guild=guild)
     await bot.handle_request_sync_command(non_admin_inter, media_type="movie")
-    assert "Only designated admins" in non_admin_inter.response.send_message.await_args.kwargs["content"]
+    assert (
+        "Only designated admins"
+        in non_admin_inter.response.send_message.await_args.kwargs["content"]
+    )
 
     # Admin in wrong channel rejected by _enforce_request_channel
     wrong_chan_inter = _make_interaction(admin, channel_id=1234, guild=guild)
     await bot.handle_request_sync_command(wrong_chan_inter, media_type="movie")
-    assert "<#8888>" in wrong_chan_inter.response.send_message.await_args.kwargs["content"]
+    assert (
+        "<#8888>" in wrong_chan_inter.response.send_message.await_args.kwargs["content"]
+    )
 
     arr.list_tags.return_value = {
         1: "201",
@@ -2185,7 +2277,9 @@ async def test_request_sync_movie_permissions_channel_reconcile_and_unclaimed(
         f.name: f.value
         for f in rerun_inter.followup.send.await_args.kwargs["embed"].fields
     }
-    assert rerun_fields["Requests Created"] == "0 (0 completed, 0 downloading, 0 pending)"
+    assert (
+        rerun_fields["Requests Created"] == "0 (0 completed, 0 downloading, 0 pending)"
+    )
     assert rerun_fields["Existing Requests Skipped"] == "3"
 
 
@@ -2276,7 +2370,9 @@ async def test_request_sync_tv_creates_per_season_and_future_requests(make_bot) 
 
 
 async def test_report_enforces_notification_channel(make_bot) -> None:
-    bot, arr, _, _ = await make_bot(notification_channel_id=8888, alerts_channel_id=7777)
+    bot, arr, _, _ = await make_bot(
+        notification_channel_id=8888, alerts_channel_id=7777
+    )
     user = _make_user(201, "alice")
     wrong_channel = _make_interaction(user, command_name="report", channel_id=1234)
 
@@ -2287,7 +2383,9 @@ async def test_report_enforces_notification_channel(make_bot) -> None:
     assert "<#8888>" in wrong_channel.response.send_message.await_args.kwargs["content"]
 
 
-async def test_report_single_match_dispatches_alert_and_persists_message(make_bot) -> None:
+async def test_report_single_match_dispatches_alert_and_persists_message(
+    make_bot,
+) -> None:
     bot, arr, db, _ = await make_bot(
         notification_channel_id=8888,
         alerts_channel_id=7777,
@@ -2349,26 +2447,38 @@ async def test_report_validation_zero_and_multiple_library_matches(make_bot) -> 
     await bot.handle_report_command(
         empty_name, media_type="tv", name="   ", issue="Bad audio"
     )
-    assert "non-empty title" in empty_name.response.send_message.await_args.kwargs["content"]
+    assert (
+        "non-empty title"
+        in empty_name.response.send_message.await_args.kwargs["content"]
+    )
 
     empty_issue = _make_interaction(user, channel_id=8888)
     await bot.handle_report_command(
         empty_issue, media_type="tv", name="Severance", issue="   "
     )
-    assert "non-empty description" in empty_issue.response.send_message.await_args.kwargs["content"]
+    assert (
+        "non-empty description"
+        in empty_issue.response.send_message.await_args.kwargs["content"]
+    )
 
     long_issue = _make_interaction(user, channel_id=8888)
     await bot.handle_report_command(
         long_issue, media_type="tv", name="Severance", issue="x" * 1025
     )
-    assert "1024 characters" in long_issue.response.send_message.await_args.kwargs["content"]
+    assert (
+        "1024 characters"
+        in long_issue.response.send_message.await_args.kwargs["content"]
+    )
 
     arr.list_library.return_value = []
     no_match = _make_interaction(user, channel_id=8888)
     await bot.handle_report_command(
         no_match, media_type="tv", name="Unknown Show", issue="Missing episode 2"
     )
-    assert "No tv in your library matches" in no_match.followup.send.await_args.kwargs["content"]
+    assert (
+        "No tv in your library matches"
+        in no_match.followup.send.await_args.kwargs["content"]
+    )
 
     arr.list_library.return_value = [
         LibraryItem(
@@ -2418,7 +2528,9 @@ async def test_report_validation_zero_and_multiple_library_matches(make_bot) -> 
     assert "#1" in select_inter.response.edit_message.await_args.kwargs["content"]
 
 
-async def test_report_alert_falls_back_to_admin_dm_when_channel_unavailable(make_bot) -> None:
+async def test_report_alert_falls_back_to_admin_dm_when_channel_unavailable(
+    make_bot,
+) -> None:
     bot, arr, db, _ = await make_bot(
         notification_channel_id=8888,
         alerts_channel_id=7777,
@@ -2438,7 +2550,9 @@ async def test_report_alert_falls_back_to_admin_dm_when_channel_unavailable(make
 
     failing_channel = SimpleNamespace(
         id=7777,
-        send=AsyncMock(side_effect=discord.HTTPException(MagicMock(status=403), "Forbidden")),
+        send=AsyncMock(
+            side_effect=discord.HTTPException(MagicMock(status=403), "Forbidden")
+        ),
     )
     bot.get_channel = MagicMock(return_value=failing_channel)  # type: ignore[method-assign]
 
@@ -2460,7 +2574,9 @@ async def test_report_alert_falls_back_to_admin_dm_when_channel_unavailable(make
     assert saved.channel_id == 44001
 
 
-async def test_resolve_report_updates_alert_and_notifies_reporter_dm_first(make_bot) -> None:
+async def test_resolve_report_updates_alert_and_notifies_reporter_dm_first(
+    make_bot,
+) -> None:
     bot, _, db, _ = await make_bot(
         notification_channel_id=8888,
         alerts_channel_id=7777,
@@ -2480,12 +2596,18 @@ async def test_resolve_report_updates_alert_and_notifies_reporter_dm_first(make_
     non_admin = _make_user(201, "alice")
     denied = _make_interaction(non_admin, command_name="resolve")
     await bot.handle_resolve_command(denied, report_id=report.id)
-    assert "permission" in denied.response.send_message.await_args.kwargs["content"].lower()
+    assert (
+        "permission"
+        in denied.response.send_message.await_args.kwargs["content"].lower()
+    )
 
     admin = _make_user(100, "admin_user")
     bad_id = _make_interaction(admin, command_name="resolve")
     await bot.handle_resolve_command(bad_id, report_id=0)
-    assert "positive report ID" in bad_id.response.send_message.await_args.kwargs["content"]
+    assert (
+        "positive report ID"
+        in bad_id.response.send_message.await_args.kwargs["content"]
+    )
 
     missing = _make_interaction(admin, command_name="resolve")
     await bot.handle_resolve_command(missing, report_id=999)
@@ -2540,7 +2662,9 @@ async def test_resolve_report_updates_alert_and_notifies_reporter_dm_first(make_
     assert "already resolved" in again.followup.send.await_args.kwargs["content"]
 
 
-async def test_resolve_report_falls_back_to_channel_when_reporter_dm_fails(make_bot) -> None:
+async def test_resolve_report_falls_back_to_channel_when_reporter_dm_fails(
+    make_bot,
+) -> None:
     bot, _, db, _ = await make_bot(notification_channel_id=8888)
     report = await db.create_report(
         reporter_id=201,
@@ -2554,7 +2678,9 @@ async def test_resolve_report_falls_back_to_channel_when_reporter_dm_fails(make_
 
     reporter_user = SimpleNamespace(
         id=201,
-        send=AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "DMs closed")),
+        send=AsyncMock(
+            side_effect=discord.Forbidden(MagicMock(status=403), "DMs closed")
+        ),
     )
     bot.get_user = MagicMock(return_value=reporter_user)  # type: ignore[method-assign]
     notif_channel = SimpleNamespace(id=8888, send=AsyncMock())

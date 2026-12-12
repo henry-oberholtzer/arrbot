@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -521,20 +521,27 @@ async def test_poll_once_sends_poster_embed_from_library_or_lookup_and_handles_m
             for call in channel.send.await_args_list
         }
         assert sent_by_mention["<@201>"].image.url == "https://img/severance.jpg"
-        assert sent_by_mention["<@201>"].url == "https://www.thetvdb.com/dereferrer/series/371980"
+        assert (
+            sent_by_mention["<@201>"].url
+            == "https://www.thetvdb.com/dereferrer/series/371980"
+        )
         assert (
             sent_by_mention["<@201>"].description
             == "Mark leads a team of office workers whose memories have been surgically divided."
         )
         assert sent_by_mention["<@202>"].image.url == "https://img/arrival.jpg"
-        assert sent_by_mention["<@202>"].url == "https://www.themoviedb.org/movie/329865"
+        assert (
+            sent_by_mention["<@202>"].url == "https://www.themoviedb.org/movie/329865"
+        )
         arrival_desc = sent_by_mention["<@202>"].description
         assert arrival_desc is not None
         assert len(arrival_desc) == 280
         assert arrival_desc.endswith("…")
         assert sent_by_mention["<@203>"].image.url is None
         assert sent_by_mention["<@203>"].title == "Indie Film (2025)"
-        assert sent_by_mention["<@203>"].url == "https://www.themoviedb.org/movie/999001"
+        assert (
+            sent_by_mention["<@203>"].url == "https://www.themoviedb.org/movie/999001"
+        )
         assert sent_by_mention["<@203>"].description is None
         for sent_embed in sent_by_mention.values():
             assert sent_embed.fields == []
@@ -608,7 +615,7 @@ async def test_poll_once_notifies_multiple_requesters_in_single_message(
 
 
 def test_build_completion_embed_links_external_ids_and_truncates_description() -> None:
-    completed_at = datetime(2026, 12, 10, 22, 30, 0, tzinfo=timezone.utc)
+    completed_at = datetime(2026, 12, 10, 22, 30, 0, tzinfo=UTC)
     movie_embed = build_completion_embed(
         title="Inception",
         media_type="movie",
@@ -638,7 +645,7 @@ def test_build_completion_embed_links_external_ids_and_truncates_description() -
     assert tv_embed.fields == []
     assert tv_embed.footer.text == "Completed"
     assert tv_embed.timestamp is not None
-    assert tv_embed.timestamp.tzinfo == timezone.utc
+    assert tv_embed.timestamp.tzinfo == UTC
 
     no_id_embed = build_completion_embed(
         title="Unknown",
@@ -774,7 +781,7 @@ async def test_poll_once_future_seasons_ignores_old_seasons_and_completes_when_a
     tmp_path: Path,
 ) -> None:
     cfg = _make_config(tmp_path, notification_channel_id=8888)
-    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
     async with Database(cfg.database.path) as db:
         req = await db.create_request(
             user_id=201,
@@ -866,7 +873,10 @@ async def test_poll_once_future_seasons_ignores_old_seasons_and_completes_when_a
         ]
         assert await poller.poll_once() == 1
         assert channel.send.await_count == 2
-        assert channel.send.await_args.kwargs["embed"].title == "Severance (2022) — Season 3"
+        assert (
+            channel.send.await_args.kwargs["embed"].title
+            == "Severance (2022) — Season 3"
+        )
         done = await db.get_request(req.id)
         assert done is not None
         assert done.status == RequestStatus.COMPLETED
