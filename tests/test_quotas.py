@@ -172,7 +172,22 @@ async def test_quota_request_count_boundary_window_expiration_and_admin_bypass(
         assert d_at_boundary.allowed is True
         assert d_at_boundary.remaining_requests == 1
 
-        # Add 2nd inside window -> now 2/2, 3rd must be rejected
+        # Pending/approved requests do not count toward quota yet
+        pending_req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Pending Show",
+            external_id=4,
+            size_gb=10.0,
+            status=RequestStatus.PENDING_APPROVAL,
+            created_at=now - timedelta(hours=6),
+        )
+        d_with_pending = await quotas.evaluate_request(user, now=now)
+        assert d_with_pending.allowed is True
+        assert d_with_pending.remaining_requests == 1
+
+        # Add 2nd counted (downloading) inside window -> now 2/2, 3rd must be rejected
         await db.create_request(
             user_id=201,
             username="alice",
@@ -180,13 +195,14 @@ async def test_quota_request_count_boundary_window_expiration_and_admin_bypass(
             title="Recent 2",
             external_id=3,
             size_gb=10.0,
-            status=RequestStatus.PENDING_APPROVAL,
+            status=RequestStatus.DOWNLOADING,
             created_at=now - timedelta(hours=5),
         )
         d_over = await quotas.evaluate_request(user, now=now)
         assert d_over.allowed is False
         assert d_over.violation_type == "max_requests"
         assert "Request limit reached: 2/2" in (d_over.reason or "")
+        await db.update_request_status(pending_req.id, RequestStatus.CANCELLED)
 
         # Window advances 6 days -> Recent 1 (now 8 days old) expires, leaving 1/2
         later = now + timedelta(days=6)
@@ -320,6 +336,32 @@ async def test_pending_deletion_and_retained_do_not_count_toward_quota(
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201)
         now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+        # Pending, approved, and pending-approval requests do not count until downloading/completed
+        for idx, st in enumerate(
+            (
+                RequestStatus.PENDING_APPROVAL,
+                RequestStatus.APPROVED,
+                RequestStatus.PENDING,
+            ),
+            start=11,
+        ):
+            r = await db.create_request(
+                user_id=201,
+                username="alice",
+                media_type="movie",
+                title=f"Not Yet Downloading {idx}",
+                external_id=idx,
+                size_gb=25.0,
+                status=st,
+                created_at=now - timedelta(days=1),
+            )
+            assert await quotas.get_oldest_counted_request(201, now=now) is None
+            d_pending = await quotas.evaluate_request(user, additional_gb=25.0, now=now)
+            assert d_pending.allowed is True
+            assert d_pending.remaining_requests == 1
+            assert d_pending.remaining_gb == 50.0
+            await db.update_request_status(r.id, RequestStatus.CANCELLED)
 
         req = await db.create_request(
             user_id=201,
@@ -480,7 +522,7 @@ async def test_max_requests_only_ignores_gb_and_formats_footer_without_denominat
             title="Second Show",
             external_id=2,
             size_gb=25.0,
-            status=RequestStatus.PENDING,
+            status=RequestStatus.DOWNLOADING,
             created_at=now - timedelta(hours=2),
         )
 

@@ -1020,7 +1020,13 @@ async def test_max_requests_deletion_approval_releases_ownership_and_auto_submit
     arr.add_media.assert_awaited_once_with(
         "movie", new_item, skip_duplicate_check=True, requester_id=201
     )
+    # New request is still PENDING (not yet downloading), so it does not count toward quota yet
+    usage_pending = await db.get_user_quota_usage(201, window_days=7)
+    assert usage_pending.request_count == 0
+    assert usage_pending.total_gb == pytest.approx(0.0)
 
+    # Once it starts downloading or completes, it counts toward quota
+    await db.update_request_status(request_id=2, status=RequestStatus.COMPLETED)
     usage = await db.get_user_quota_usage(201, window_days=7)
     assert usage.request_count == 1
     assert usage.total_gb == pytest.approx(12.0)
@@ -1038,10 +1044,10 @@ async def test_max_requests_remove_oldest_still_enforces_gb_limit(make_bot) -> N
         user_id=201,
         username="alice",
         media_type="movie",
-        title="Old Pending",
+        title="Old Download",
         external_id=10,
         size_gb=5.0,
-        status=RequestStatus.PENDING_APPROVAL,
+        status=RequestStatus.DOWNLOADING,
     )
     huge_item = MediaSearchResult(
         media_type="movie",
@@ -1067,7 +1073,7 @@ async def test_max_requests_remove_oldest_still_enforces_gb_limit(make_bot) -> N
     assert (await db.get_request(oldest.id)).status == RequestStatus.CANCELLED  # type: ignore[union-attr]
     arr.add_media.assert_not_awaited()
     msg = confirm_inter.response.edit_message.await_args.kwargs["content"]
-    assert "Cancelled your oldest pending request **Old Pending**" in msg
+    assert "Removed your oldest request **Old Download**" in msg
     assert "Storage quota exceeded" in msg
 
 

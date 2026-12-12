@@ -228,10 +228,10 @@ async def test_rolling_window_quota_and_user_counts(db: Database) -> None:
         user_id=10,
         username="alice",
         media_type="tv",
-        title="Inside Pending",
+        title="Inside Downloading",
         external_id=2,
         size_gb=10.0,
-        status=RequestStatus.PENDING_APPROVAL,
+        status=RequestStatus.DOWNLOADING,
         created_at=now - timedelta(days=7),  # Exact boundary: included
     )
 
@@ -247,13 +247,16 @@ async def test_rolling_window_quota_and_user_counts(db: Database) -> None:
         created_at=now - timedelta(days=7, seconds=1),
     )
 
-    # Excluded statuses inside window (never count toward quota)
+    # Excluded statuses inside window (never count toward quota, including pending/approved)
     for idx, excluded_status in enumerate(
         (
             RequestStatus.REJECTED,
             RequestStatus.CANCELLED,
             RequestStatus.FAILED,
             RequestStatus.DELETED,
+            RequestStatus.PENDING_APPROVAL,
+            RequestStatus.APPROVED,
+            RequestStatus.PENDING,
         ),
         start=4,
     ):
@@ -380,6 +383,9 @@ async def test_get_oldest_counted_request(db: Database) -> None:
             RequestStatus.DELETED,
             RequestStatus.PENDING_DELETION,
             RequestStatus.RETAINED,
+            RequestStatus.PENDING_APPROVAL,
+            RequestStatus.APPROVED,
+            RequestStatus.PENDING,
         ),
         start=2,
     ):

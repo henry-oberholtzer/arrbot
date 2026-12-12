@@ -61,6 +61,9 @@ NON_QUOTA_STATUSES = (
     RequestStatus.DELETED,
     RequestStatus.PENDING_DELETION,
     RequestStatus.RETAINED,
+    RequestStatus.APPROVED,
+    RequestStatus.PENDING_APPROVAL,
+    RequestStatus.PENDING,
 )
 ACTIVE_REQUEST_STATUSES = (
     RequestStatus.PENDING_APPROVAL,
