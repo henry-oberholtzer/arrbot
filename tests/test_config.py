@@ -611,3 +611,27 @@ def test_discord_alerts_channel_id_optional_and_validated(tmp_path: Path) -> Non
     base["discord"]["alerts_channel_id"] = -1
     with pytest.raises(ConfigError, match="discord\\.alerts_channel_id"):
         parse_config(base, config_dir=tmp_path)
+
+
+def test_discord_deletion_request_channel_id_optional_and_validated(
+    tmp_path: Path,
+) -> None:
+    base = {
+        "discord": {
+            "token": "t",
+            "application_id": 123,
+            "deletion_request_channel_id": 66666,
+        },
+        "radarr": {
+            "url": "http://radarr:7878",
+            "api_key": "rk",
+            "root_folder": "/movies",
+        },
+        "sonarr": {"url": "http://sonarr:8989", "api_key": "sk", "root_folder": "/tv"},
+    }
+    cfg = parse_config(base, config_dir=tmp_path)
+    assert cfg.discord.deletion_request_channel_id == 66666
+
+    base["discord"]["deletion_request_channel_id"] = -1
+    with pytest.raises(ConfigError, match="discord\\.deletion_request_channel_id"):
+        parse_config(base, config_dir=tmp_path)

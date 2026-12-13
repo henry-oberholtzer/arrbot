@@ -120,7 +120,7 @@ Notes:
 
 ### UI Views, Approvals, Notifications, & Polling
 - `src/arrbot/views.py`: Interactive `discord.ui.View` components (`RequestConfirmView`, `MediaSelectView`, `ConfirmDeleteView`, `IncompleteRequestSelectView`, `ConfirmRemoveOldestView`). Always guard callbacks with `_reject_unauthorized(interaction, requester_id)`.
-- `src/arrbot/approvals.py`: `ApprovalWorkflow` and persistent `ApprovalView` (`timeout=None`, deterministic `custom_id=f"arrbot:approval:{approval_id}:approve|deny"`). `restore_pending_views()` re-registers views during `ArrBot.setup_hook()`.
+- `src/arrbot/approvals.py`: `ApprovalWorkflow` and persistent `ApprovalView` (`timeout=None`, deterministic `custom_id=f"arrbot:approval:{approval_id}:approve|deny"`). `restore_pending_views()` re-registers views during `ArrBot.setup_hook()`. Request approvals dispatch to `notification_channel_id` (falling back to admin DMs); deletion approvals dispatch to `deletion_request_channel_id`, falling back to `alerts_channel_id` and then admin DMs.
 - `src/arrbot/poller.py`: `DownloadPoller` runs a `discord.ext.tasks.loop` to inspect active requests against queue, library (`has_file`), and `downloadFolderImported` history. Groups completed requests by `(media_type, external_id)` so multi-user requests trigger one combined notification.
 - `src/arrbot/discord_notify.py`: `notify_user` / `notify_users` handle channel-first (`prefer_channel=True`, e.g., completions) vs. DM-first (`prefer_channel=False`, e.g., approval decisions) delivery with automatic fallback.
 
