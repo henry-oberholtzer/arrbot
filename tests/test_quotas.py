@@ -334,7 +334,7 @@ async def test_my_requests_and_admin_user_totals_commands(tmp_path: Path) -> Non
         target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs[
             "embed"
         ]
-        assert "2 request(s), 32.0 GB" in (target_embed.fields[0].value or "")
+        assert "2 requests, 32.0 GB" in (target_embed.fields[0].value or "")
         assert "Inception" in (target_embed.fields[1].value or "")
     finally:
         await db.close()
@@ -497,7 +497,7 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
             "embed"
         ]
         assert target_embed.fields[0].name == "Active Quota Usage"
-        assert target_embed.fields[0].value == "1 request(s), 15.0 GB"
+        assert target_embed.fields[0].value == "1 request, 15.0 GB"
 
         all_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(all_inter, all_time=False)

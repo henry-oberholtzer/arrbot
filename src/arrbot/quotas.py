@@ -151,10 +151,10 @@ class QuotaService:
         *,
         status: str | None = None,
         exclude_statuses: Sequence[RequestStatus | str] | None = None,
-        limit: int | None = 15,
+        limit: int | None = None,
         now: datetime | None = None,
     ) -> UserTrackingSummary:
-        """Return quota usage and recent requests for one user."""
+        """Return quota usage and tracked requests for one user."""
         usage = await self._db.get_user_quota_usage(
             user_id, window_days=self._config.quotas.effective_window_days, now=now
         )

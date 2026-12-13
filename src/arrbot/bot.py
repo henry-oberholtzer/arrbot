@@ -98,6 +98,10 @@ _EMBED_TOTAL_CHAR_BUDGET = 5500
 _EMBED_MAX_FIELDS = 25
 
 
+def _pluralize_request(count: int) -> str:
+    return "request" if count == 1 else "requests"
+
+
 def _continuation_title(title: str) -> str:
     """Append ' (cont.)' while keeping the title within Discord's 256-char limit."""
     suffix = " (cont.)"
@@ -1730,6 +1734,12 @@ class ArrBot(commands.Bot):
         )
         return f"{prefix}: {req_part} • {gb_part}"
 
+    def _format_request_lines(self, requests: Sequence[MediaRequest]) -> list[str]:
+        return [
+            f"{idx + 1} — **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** [{r.media_type.upper()}, `{r.status.value}`, {r.size_gb:.1f} GB]"
+            for idx, r in enumerate(requests)
+        ]
+
     async def handle_my_requests_command(
         self, interaction: discord.Interaction, *, status: str | None = None
     ) -> None:
@@ -1754,12 +1764,8 @@ class ArrBot(commands.Bot):
             interaction.user.id,
             status=normalized_status,
             exclude_statuses=(RequestStatus.DELETED,),
-            limit=None,
         )
-        lines = [
-            f"{idx + 1} — **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** [{r.media_type.upper()}, `{r.status.value}`, {r.size_gb:.1f} GB]"
-            for idx, r in enumerate(summary.requests)
-        ]
+        lines = self._format_request_lines(summary.requests)
         footer_text = self._format_quota_footer(
             request_count=summary.usage.request_count,
             total_gb=summary.usage.total_gb,
@@ -1791,7 +1797,7 @@ class ArrBot(commands.Bot):
 
         effective_window = self.config.quotas.effective_window_days
         if target_user is not None:
-            summary = await self.quotas.get_user_summary(target_user.id, limit=None)
+            summary = await self.quotas.get_user_summary(target_user.id)
             usage_label = (
                 "Rolling Window Usage"
                 if effective_window is not None
@@ -1801,13 +1807,11 @@ class ArrBot(commands.Bot):
                 f" over {effective_window}d" if effective_window is not None else ""
             )
             usage_value = (
-                f"{summary.usage.request_count} request(s), "
+                f"{summary.usage.request_count} "
+                f"{_pluralize_request(summary.usage.request_count)}, "
                 f"{summary.usage.total_gb:.1f} GB{window_suffix}"
             )
-            lines = [
-                f"• #{r.id} [{r.media_type.upper()}] **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** — `{r.status.value}` ({r.size_gb:.1f} GB)"
-                for r in summary.requests
-            ]
+            lines = self._format_request_lines(summary.requests)
             for embed in _build_requests_embeds(
                 lines,
                 total_count=len(summary.requests),
@@ -1829,7 +1833,7 @@ class ArrBot(commands.Bot):
             else f"Last {effective_window} Days"
         )
         lines = [
-            f"• <@{u.user_id}> (`{u.user_id}`): **{u.request_count}** request(s), **{u.total_gb:.1f} GB**"
+            f"• <@{u.user_id}>: **{u.request_count}** {_pluralize_request(u.request_count)}, **{u.total_gb:.1f} GB**"
             for u in totals
         ]
         for embed in _build_description_embeds(

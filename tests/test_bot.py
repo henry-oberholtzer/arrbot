@@ -1786,12 +1786,16 @@ async def test_requests_users_target_chunks_fields_and_paginates_within_discord_
     assert len(sent_embeds) == 1
     embed = sent_embeds[0]
     assert embed.fields[0].name == "Rolling Window Usage"
-    assert embed.fields[0].value == "15 request(s), 75.0 GB over 7d"
+    assert embed.fields[0].value == "15 requests, 75.0 GB over 7d"
     assert embed.fields[1].name == "Tracked Requests (15)"
     assert len(embed.fields) >= 3
     for field in embed.fields:
         assert len(field.value or "") <= 1024
     combined = "\n".join(f.value or "" for f in embed.fields[1:])
+    assert (
+        "1 — **Very Long Series Title Entry Number 14 For Admin Inspection (Future Seasons)** [TV, `completed`, 5.0 GB]"
+        in combined
+    )
     for idx in range(15):
         assert f"Very Long Series Title Entry Number {idx:02d}" in combined
 
@@ -1852,7 +1856,7 @@ async def test_requests_users_target_handles_empty_history_and_long_username(
     embed = sent_embeds[0]
     assert len(embed.title or "") == 256
     assert len(embed.fields) == 1
-    assert embed.fields[0].value == "0 request(s), 0.0 GB over 7d"
+    assert embed.fields[0].value == "0 requests, 0.0 GB over 7d"
 
     # Single request with title exceeding 1024 chars is truncated cleanly to <= 1024
     await db.create_request(
@@ -1881,8 +1885,8 @@ async def test_requests_users_all_users_paginates_past_25_and_description_limit(
     bot, _, db, _ = await make_bot()
     admin = _make_user(100, "admin_bob")
 
-    # 80 users exceeds both the old [:25] slice and Discord's 4096-char description limit
-    for idx in range(80):
+    # 120 users exceeds both the old [:25] slice and Discord's 4096-char description limit
+    for idx in range(120):
         uid = 10_000_000_000_000_000 + idx
         await db.create_request(
             user_id=uid,
@@ -1905,9 +1909,11 @@ async def test_requests_users_all_users_paginates_past_25_and_description_limit(
         assert len(emb.description or "") <= 4096
         assert len(emb) <= 6000
     combined = "\n".join(emb.description or "" for emb in sent_embeds)
-    for idx in range(80):
+    assert "• <@10000000000000000>: **1** request, **1.5 GB**" in combined
+    assert "(`10000000000000000`)" not in combined
+    for idx in range(120):
         uid = 10_000_000_000_000_000 + idx
-        assert str(uid) in combined
+        assert f"<@{uid}>" in combined
 
 
 async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_library(
