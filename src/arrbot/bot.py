@@ -91,9 +91,17 @@ INCOMPLETE_REQUEST_STATUSES = frozenset(
     }
 )
 REQUEST_DISMISS_AFTER_SECONDS = 10.0
+_EMBED_TITLE_MAX = 256
+_EMBED_DESCRIPTION_MAX = 4096
 _EMBED_FIELD_VALUE_MAX = 1024
 _EMBED_TOTAL_CHAR_BUDGET = 5500
 _EMBED_MAX_FIELDS = 25
+
+
+def _continuation_title(title: str) -> str:
+    """Append ' (cont.)' while keeping the title within Discord's 256-char limit."""
+    suffix = " (cont.)"
+    return f"{_truncate(title, _EMBED_TITLE_MAX - len(suffix))}{suffix}"
 
 
 def _chunk_lines(
@@ -120,49 +128,107 @@ def _chunk_lines(
 
 
 def _build_requests_embeds(
-    lines: Sequence[str], *, total_count: int, footer_text: str
+    lines: Sequence[str],
+    *,
+    total_count: int,
+    footer_text: str | None = None,
+    title: str = "Your Requests",
+    field_label: str = "Tracked Requests",
+    empty_value: str | None = "No matching requests found.",
+    color: discord.Color | None = None,
+    leading_field: tuple[str, str] | None = None,
 ) -> list[discord.Embed]:
     """Build one or more embeds displaying all request lines within Discord embed limits."""
+    embed_color = color if color is not None else discord.Color.blue()
+    safe_title = _truncate(title, _EMBED_TITLE_MAX)
+    cont_title = _continuation_title(safe_title)
+    footer_len = len(footer_text) if footer_text is not None else 0
+
+    def _new_embed(embed_title: str) -> tuple[discord.Embed, int]:
+        embed = discord.Embed(title=embed_title, color=embed_color)
+        return embed, len(embed.title or "")
+
     if not lines:
-        embed = discord.Embed(title="Your Requests", color=discord.Color.blue())
-        embed.add_field(
-            name="Tracked Requests (0)",
-            value="No matching requests found.",
-            inline=False,
-        )
-        embed.set_footer(text=footer_text)
+        embed, _ = _new_embed(safe_title)
+        if leading_field is not None:
+            embed.add_field(
+                name=leading_field[0],
+                value=_truncate(leading_field[1], _EMBED_FIELD_VALUE_MAX),
+                inline=False,
+            )
+        if empty_value is not None:
+            embed.add_field(
+                name=f"{field_label} (0)",
+                value=empty_value,
+                inline=False,
+            )
+        if footer_text is not None:
+            embed.set_footer(text=footer_text)
         return [embed]
 
     chunks = _chunk_lines(lines)
     embeds: list[discord.Embed] = []
-    current = discord.Embed(title="Your Requests", color=discord.Color.blue())
-    current_chars = len(current.title or "")
+    current, current_chars = _new_embed(safe_title)
+    if leading_field is not None:
+        lead_name, lead_value = leading_field
+        lead_value = _truncate(lead_value, _EMBED_FIELD_VALUE_MAX)
+        current.add_field(name=lead_name, value=lead_value, inline=False)
+        current_chars += len(lead_name) + len(lead_value)
 
     for idx, chunk in enumerate(chunks):
         field_name = (
-            f"Tracked Requests ({total_count})"
-            if idx == 0
-            else "Tracked Requests (cont.)"
+            f"{field_label} ({total_count})" if idx == 0 else f"{field_label} (cont.)"
         )
         added_chars = len(field_name) + len(chunk)
         if current.fields and (
             len(current.fields) >= _EMBED_MAX_FIELDS
-            or current_chars + added_chars + len(footer_text) > _EMBED_TOTAL_CHAR_BUDGET
+            or current_chars + added_chars + footer_len > _EMBED_TOTAL_CHAR_BUDGET
         ):
             embeds.append(current)
-            current = discord.Embed(
-                title="Your Requests (cont.)", color=discord.Color.blue()
-            )
-            current_chars = len(current.title or "")
-            field_name = "Tracked Requests (cont.)"
+            current, current_chars = _new_embed(cont_title)
+            field_name = f"{field_label} (cont.)"
             added_chars = len(field_name) + len(chunk)
 
         current.add_field(name=field_name, value=chunk, inline=False)
         current_chars += added_chars
 
-    current.set_footer(text=footer_text)
+    if footer_text is not None:
+        current.set_footer(text=footer_text)
     embeds.append(current)
     return embeds
+
+
+def _build_description_embeds(
+    lines: Sequence[str],
+    *,
+    title: str,
+    empty_description: str,
+    color: discord.Color,
+) -> list[discord.Embed]:
+    """Build one or more embeds with newline-joined descriptions within Discord limits."""
+    safe_title = _truncate(title, _EMBED_TITLE_MAX)
+    if not lines:
+        return [
+            discord.Embed(
+                title=safe_title,
+                description=empty_description,
+                color=color,
+            )
+        ]
+
+    max_desc = min(
+        _EMBED_DESCRIPTION_MAX, _EMBED_TOTAL_CHAR_BUDGET - len(safe_title) - 16
+    )
+    chunks = _chunk_lines(lines, max_chars=max_desc)
+    cont_title = _continuation_title(safe_title)
+    return [
+        discord.Embed(
+            title=safe_title if idx == 0 else cont_title,
+            description=chunk,
+            color=color,
+        )
+        for idx, chunk in enumerate(chunks)
+    ]
 
 
 async def _schedule_message_delete(msg: Any, delay: float | None) -> None:
@@ -1725,11 +1791,7 @@ class ArrBot(commands.Bot):
 
         effective_window = self.config.quotas.effective_window_days
         if target_user is not None:
-            summary = await self.quotas.get_user_summary(target_user.id, limit=15)
-            embed = discord.Embed(
-                title=f"Request Summary for {target_user}",
-                color=discord.Color.teal(),
-            )
+            summary = await self.quotas.get_user_summary(target_user.id, limit=None)
             usage_label = (
                 "Rolling Window Usage"
                 if effective_window is not None
@@ -1738,25 +1800,26 @@ class ArrBot(commands.Bot):
             window_suffix = (
                 f" over {effective_window}d" if effective_window is not None else ""
             )
-            embed.add_field(
-                name=usage_label,
-                value=(
-                    f"{summary.usage.request_count} request(s), "
-                    f"{summary.usage.total_gb:.1f} GB{window_suffix}"
-                ),
-                inline=False,
+            usage_value = (
+                f"{summary.usage.request_count} request(s), "
+                f"{summary.usage.total_gb:.1f} GB{window_suffix}"
             )
-            if summary.requests:
-                lines = [
-                    f"• #{r.id} [{r.media_type.upper()}] **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** — `{r.status.value}` ({r.size_gb:.1f} GB)"
-                    for r in summary.requests
-                ]
-                embed.add_field(
-                    name=f"Recent Requests ({len(summary.requests)})",
-                    value="\n".join(lines),
-                    inline=False,
+            lines = [
+                f"• #{r.id} [{r.media_type.upper()}] **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** — `{r.status.value}` ({r.size_gb:.1f} GB)"
+                for r in summary.requests
+            ]
+            for embed in _build_requests_embeds(
+                lines,
+                total_count=len(summary.requests),
+                title=f"Request Summary for {target_user}",
+                field_label="Tracked Requests",
+                empty_value=None,
+                color=discord.Color.teal(),
+                leading_field=(usage_label, usage_value),
+            ):
+                await _send_interaction_message(
+                    interaction, embed=embed, ephemeral=True
                 )
-            await _send_interaction_message(interaction, embed=embed, ephemeral=True)
             return
 
         totals = await self.quotas.get_all_users_summary(all_time=all_time)
@@ -1765,20 +1828,17 @@ class ArrBot(commands.Bot):
             if (all_time or effective_window is None)
             else f"Last {effective_window} Days"
         )
-        embed = discord.Embed(
+        lines = [
+            f"• <@{u.user_id}> (`{u.user_id}`): **{u.request_count}** request(s), **{u.total_gb:.1f} GB**"
+            for u in totals
+        ]
+        for embed in _build_description_embeds(
+            lines,
             title=f"User Request Totals ({scope})",
+            empty_description="No counted user requests in this window.",
             color=discord.Color.teal(),
-        )
-        if totals:
-            lines = [
-                f"• <@{u.user_id}> (`{u.user_id}`): **{u.request_count}** request(s), **{u.total_gb:.1f} GB**"
-                for u in totals[:25]
-            ]
-            embed.description = "\n".join(lines)
-        else:
-            embed.description = "No counted user requests in this window."
-
-        await _send_interaction_message(interaction, embed=embed, ephemeral=True)
+        ):
+            await _send_interaction_message(interaction, embed=embed, ephemeral=True)
 
     async def _resolve_sync_guild(self, interaction: discord.Interaction) -> Any | None:
         guild = getattr(interaction, "guild", None)

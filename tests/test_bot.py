@@ -1759,6 +1759,157 @@ async def test_requests_me_paginates_across_multiple_embeds_when_very_large(
         assert f"Long Series Title Entry {idx:03d} Extended Name" in combined
 
 
+async def test_requests_users_target_chunks_fields_and_paginates_within_discord_limits(
+    make_bot,
+) -> None:
+    bot, _, db, _ = await make_bot(max_requests=-1, max_gb=-1)
+    admin = _make_user(100, "admin_bob")
+    target = _make_user(201, "alice")
+
+    # 15 requests with long titles previously overflowed embeds.0.fields.1.value (>1024 chars)
+    for idx in range(15):
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title=f"Very Long Series Title Entry Number {idx:02d} For Admin Inspection",
+            external_id=6000 + idx,
+            size_gb=5.0,
+            status=RequestStatus.COMPLETED,
+            season_mode="future",
+        )
+
+    inter = _make_interaction(admin, command_name="requests users")
+    await bot.handle_admin_user_requests_command(inter, target_user=target)
+
+    sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
+    assert len(sent_embeds) == 1
+    embed = sent_embeds[0]
+    assert embed.fields[0].name == "Rolling Window Usage"
+    assert embed.fields[0].value == "15 request(s), 75.0 GB over 7d"
+    assert embed.fields[1].name == "Tracked Requests (15)"
+    assert len(embed.fields) >= 3
+    for field in embed.fields:
+        assert len(field.value or "") <= 1024
+    combined = "\n".join(f.value or "" for f in embed.fields[1:])
+    for idx in range(15):
+        assert f"Very Long Series Title Entry Number {idx:02d}" in combined
+
+    # Very large history paginates cleanly across multiple embeds without exceeding 6000 chars
+    for idx in range(15, 115):
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title=f"Extended Movie Request Entry {idx:03d} Long Title",
+            external_id=6000 + idx,
+            size_gb=2.0,
+            status=RequestStatus.COMPLETED,
+        )
+
+    large_inter = _make_interaction(admin, command_name="requests users")
+    await bot.handle_admin_user_requests_command(large_inter, target_user=target)
+
+    large_embeds = [
+        call.kwargs["embed"] for call in large_inter.followup.send.await_args_list
+    ]
+    assert len(large_embeds) >= 2
+    assert large_embeds[0].title == f"Request Summary for {target}"
+    assert large_embeds[0].fields[1].name == "Tracked Requests (115)"
+    assert large_embeds[-1].title == f"Request Summary for {target} (cont.)"
+    for emb in large_embeds:
+        assert len(emb.title or "") <= 256
+        assert len(emb) <= 6000
+        assert len(emb.fields) <= 25
+        for field in emb.fields:
+            assert len(field.value or "") <= 1024
+    large_combined = "\n".join(
+        f.value or "" for emb in large_embeds for f in emb.fields
+    )
+    assert "Extended Movie Request Entry 114 Long Title" in large_combined
+
+
+async def test_requests_users_target_handles_empty_history_and_long_username(
+    make_bot,
+) -> None:
+    bot, _, db, _ = await make_bot()
+    admin = _make_user(100, "admin_bob")
+    long_target = _make_user(299, "x" * 300)
+
+    # Empty all-users totals produces clean empty-state message
+    empty_all_inter = _make_interaction(admin, command_name="requests users")
+    await bot.handle_admin_user_requests_command(empty_all_inter)
+    empty_all_embed: discord.Embed = empty_all_inter.followup.send.await_args.kwargs[
+        "embed"
+    ]
+    assert empty_all_embed.description == "No counted user requests in this window."
+
+    inter = _make_interaction(admin, command_name="requests users")
+    await bot.handle_admin_user_requests_command(inter, target_user=long_target)
+
+    sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
+    assert len(sent_embeds) == 1
+    embed = sent_embeds[0]
+    assert len(embed.title or "") == 256
+    assert len(embed.fields) == 1
+    assert embed.fields[0].value == "0 request(s), 0.0 GB over 7d"
+
+    # Single request with title exceeding 1024 chars is truncated cleanly to <= 1024
+    await db.create_request(
+        user_id=299,
+        username="long_user",
+        media_type="movie",
+        title="A" * 1200,
+        external_id=7999,
+        size_gb=1.0,
+        status=RequestStatus.COMPLETED,
+    )
+    long_title_inter = _make_interaction(admin, command_name="requests users")
+    await bot.handle_admin_user_requests_command(
+        long_title_inter, target_user=long_target
+    )
+    long_title_embed: discord.Embed = long_title_inter.followup.send.await_args.kwargs[
+        "embed"
+    ]
+    assert len(long_title_embed.fields[1].value or "") == 1024
+    assert (long_title_embed.fields[1].value or "").endswith("…")
+
+
+async def test_requests_users_all_users_paginates_past_25_and_description_limit(
+    make_bot,
+) -> None:
+    bot, _, db, _ = await make_bot()
+    admin = _make_user(100, "admin_bob")
+
+    # 80 users exceeds both the old [:25] slice and Discord's 4096-char description limit
+    for idx in range(80):
+        uid = 10_000_000_000_000_000 + idx
+        await db.create_request(
+            user_id=uid,
+            username=f"user_{idx:03d}",
+            media_type="movie",
+            title=f"Movie {idx}",
+            external_id=8000 + idx,
+            size_gb=1.5,
+            status=RequestStatus.COMPLETED,
+        )
+
+    inter = _make_interaction(admin, command_name="requests users")
+    await bot.handle_admin_user_requests_command(inter, all_time=True)
+
+    sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
+    assert len(sent_embeds) >= 2
+    assert sent_embeds[0].title == "User Request Totals (All Time)"
+    assert sent_embeds[-1].title == "User Request Totals (All Time) (cont.)"
+    for emb in sent_embeds:
+        assert len(emb.description or "") <= 4096
+        assert len(emb) <= 6000
+    combined = "\n".join(emb.description or "" for emb in sent_embeds)
+    for idx in range(80):
+        uid = 10_000_000_000_000_000 + idx
+        assert str(uid) in combined
+
+
 async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_library(
     make_bot,
 ) -> None:
