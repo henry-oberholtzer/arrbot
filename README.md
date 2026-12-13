@@ -120,7 +120,25 @@ uv run arrbot --config /path/to/config.toml
 
 ## Running with Docker Compose
 
-You can build and run `arrbot` in a container with configuration and SQLite state persisted in an external `./config` directory:
+You can run the pre-built `arrbot` image from GitHub Container Registry (`ghcr.io/henry-oberholtzer/arrbot:latest`) using Docker Compose with configuration and SQLite state persisted in an external `./config` directory.
+
+Create a `compose.yaml` (or use the repository's [docker-compose.yml](docker-compose.yml), which also includes commented `build: .` and external network options):
+
+```yaml
+services:
+  arrbot:
+    image: ghcr.io/henry-oberholtzer/arrbot:latest
+    container_name: arrbot
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./config:/config
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+```
 
 1. Start the container once to generate `./config/config.toml` from `config.example.toml` (or copy `config.example.toml` to `./config/config.toml` beforehand):
 ```bash
@@ -129,12 +147,12 @@ docker compose up -d
 
 2. Edit `./config/config.toml` with your Discord, Radarr, and Sonarr settings.
    - Inside Docker, `localhost` refers to the `arrbot` container itself:
-     - **Host-local Radarr/Sonarr**: use `http://host.docker.internal:7878` and `http://host.docker.internal:8989` (enabled via `extra_hosts` in `docker-compose.yml`).
-     - **Sibling containers on a shared Docker network**: attach the external network in `docker-compose.yml` and use service names (e.g., `http://radarr:7878`, `http://sonarr:8989`).
+     - **Host-local Radarr/Sonarr**: use `http://host.docker.internal:7878` and `http://host.docker.internal:8989` (enabled via `extra_hosts` in `compose.yaml`).
+     - **Sibling containers on a shared Docker network**: attach the external network in `compose.yaml` and use service names (e.g., `http://radarr:7878`, `http://sonarr:8989`).
      - **Remote / external LAN or WAN URLs**: standard bridge networking provides outbound internet and LAN access for Discord and remote `http(s)://` *arr URLs.
    - Set `PUID` and `PGID` (default `1000`) and `TZ` (default `UTC`) in your environment or `.env` file if your host `./config` folder requires a specific UID/GID.
 
-3. Start or restart the bot and inspect logs:
+3. Start or restart the bot and inspect logs (to upgrade later, run `docker compose pull && docker compose up -d`):
 ```bash
 docker compose up -d
 docker compose logs -f arrbot
