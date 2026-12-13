@@ -53,6 +53,7 @@ def _make_config(
     guild_id: int | None = 999,
     notification_channel_id: int | None = None,
     alerts_channel_id: int | None = None,
+    deletion_request_channel_id: int | None = None,
     admin_role_ids: tuple[int, ...] = (500,),
     require_for_requests: bool = False,
     require_for_deletions: bool = False,
@@ -91,6 +92,8 @@ def _make_config(
         data["discord"]["notification_channel_id"] = notification_channel_id
     if alerts_channel_id is not None:
         data["discord"]["alerts_channel_id"] = alerts_channel_id
+    if deletion_request_channel_id is not None:
+        data["discord"]["deletion_request_channel_id"] = deletion_request_channel_id
     if max_requests is not None:
         data["quotas"]["max_requests"] = max_requests
     if max_gb is not None:
@@ -169,13 +172,18 @@ def _make_mock_arr() -> SimpleNamespace:
 async def make_bot(tmp_path: Path):
     created_bots: list[ArrBot] = []
 
-    async def _factory(**cfg_kwargs):
+    async def _factory(*, use_real_dispatcher: bool = False, **cfg_kwargs):
         cfg = _make_config(tmp_path, **cfg_kwargs)
         db = Database(cfg.database.path)
         await db.initialize()
         arr = _make_mock_arr()
         dispatcher = AsyncMock()
-        bot = ArrBot(cfg, db=db, arr=arr, approval_dispatcher=dispatcher)
+        bot = ArrBot(
+            cfg,
+            db=db,
+            arr=arr,
+            approval_dispatcher=None if use_real_dispatcher else dispatcher,
+        )
         created_bots.append(bot)
         return bot, arr, db, dispatcher
 
@@ -2854,3 +2862,157 @@ async def test_resolve_report_falls_back_to_channel_when_reporter_dm_fails(
     assert "Severance" in sent_text
     assert "Corrupt episode 4" in sent_text
     assert "<@201>" in sent_text
+
+
+async def test_delete_approval_routes_to_deletion_request_channel_end_to_end(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(
+        use_real_dispatcher=True,
+        notification_channel_id=8888,
+        alerts_channel_id=7777,
+        deletion_request_channel_id=6666,
+        require_for_deletions=True,
+    )
+    lib_item = LibraryItem(
+        media_type="movie",
+        arr_id=44,
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=12.0,
+        monitored=True,
+        has_file=True,
+    )
+    arr.list_library.return_value = [lib_item]
+
+    notif_ch = SimpleNamespace(id=8888, send=AsyncMock())
+    alerts_ch = SimpleNamespace(id=7777, send=AsyncMock())
+    del_ch = SimpleNamespace(
+        id=6666, send=AsyncMock(return_value=SimpleNamespace(id=9101))
+    )
+    channels = {8888: notif_ch, 7777: alerts_ch, 6666: del_ch}
+    bot.get_channel = MagicMock(side_effect=lambda cid: channels.get(cid))  # type: ignore[method-assign]
+    bot.add_view = MagicMock()  # type: ignore[method-assign]
+
+    regular = _make_user(201, "alice")
+    confirm_inter = _make_interaction(regular, channel_id=8888)
+    await bot._on_delete_confirmed(confirm_inter, lib_item)
+
+    del_ch.send.assert_awaited_once()
+    alerts_ch.send.assert_not_awaited()
+    notif_ch.send.assert_not_awaited()
+
+    pending = await db.list_pending_approvals(action_type=ApprovalActionType.DELETE)
+    assert len(pending) == 1
+    assert pending[0].channel_id == 6666
+    assert pending[0].message_id == 9101
+
+
+async def test_quota_removal_and_request_approvals_route_to_respective_channels(
+    make_bot,
+) -> None:
+    bot, _, db, _ = await make_bot(
+        use_real_dispatcher=True,
+        notification_channel_id=8888,
+        alerts_channel_id=7777,
+        deletion_request_channel_id=None,
+        max_requests=1,
+        max_gb=50.0,
+        require_for_requests=True,
+        require_for_deletions=True,
+    )
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Old Show",
+        external_id=100,
+        arr_id=55,
+        size_gb=15.0,
+        status=RequestStatus.COMPLETED,
+    )
+    new_item = MediaSearchResult(
+        media_type="movie",
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        overview="Dreams.",
+        poster_url=None,
+        estimated_size_gb=12.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27205, "title": "Inception"},
+    )
+
+    notif_ch = SimpleNamespace(
+        id=8888, send=AsyncMock(return_value=SimpleNamespace(id=9201))
+    )
+    alerts_ch = SimpleNamespace(
+        id=7777, send=AsyncMock(return_value=SimpleNamespace(id=9202))
+    )
+    channels = {8888: notif_ch, 7777: alerts_ch}
+    bot.get_channel = MagicMock(side_effect=lambda cid: channels.get(cid))  # type: ignore[method-assign]
+    bot.add_view = MagicMock()  # type: ignore[method-assign]
+
+    user = _make_user(201, "alice")
+    inter = _make_interaction(user, channel_id=8888)
+    await bot._on_request_selected(inter, media_type="movie", result=new_item)
+    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs[
+        "view"
+    ]
+
+    confirm_inter = _make_interaction(user, channel_id=8888)
+    await view.confirm_button.callback(confirm_inter)
+
+    # Deletion approval falls back to alerts_channel_id (7777); request approval goes to notification_channel_id (8888)
+    alerts_ch.send.assert_awaited_once()
+    notif_ch.send.assert_awaited_once()
+
+    del_approvals = await db.list_pending_approvals(
+        action_type=ApprovalActionType.DELETE
+    )
+    req_approvals = await db.list_pending_approvals(
+        action_type=ApprovalActionType.REQUEST
+    )
+    assert len(del_approvals) == 1
+    assert del_approvals[0].channel_id == 7777
+    assert len(req_approvals) == 1
+    assert req_approvals[0].channel_id == 8888
+
+
+async def test_warn_missing_channel_permissions_checks_all_configured_channels(
+    make_bot, caplog: pytest.LogCaptureFixture
+) -> None:
+    bot, _, _, _ = await make_bot(
+        notification_channel_id=8888,
+        alerts_channel_id=7777,
+        deletion_request_channel_id=6666,
+    )
+    notif_ch = SimpleNamespace(
+        permissions_for=lambda _me: SimpleNamespace(
+            view_channel=True, send_messages=True, embed_links=True
+        )
+    )
+    del_ch = SimpleNamespace(
+        permissions_for=lambda _me: SimpleNamespace(
+            view_channel=True, send_messages=False, embed_links=False
+        )
+    )
+    channels = {8888: notif_ch, 6666: del_ch}
+    guild = SimpleNamespace(
+        id=999,
+        me=SimpleNamespace(id=123),
+        get_channel=lambda cid: channels.get(cid),
+    )
+
+    with caplog.at_level("WARNING", logger="arrbot"):
+        bot._warn_missing_channel_permissions(guild)  # type: ignore[arg-type]
+
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("alerts_channel_id=7777" in m and "not found" in m for m in messages)
+    assert any(
+        "deletion_request_channel_id=6666" in m and "send_messages, embed_links" in m
+        for m in messages
+    )
+    assert not any("notification_channel_id=8888" in m for m in messages)

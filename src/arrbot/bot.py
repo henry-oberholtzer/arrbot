@@ -508,33 +508,43 @@ class ArrBot(commands.Bot):
         self._log.info("Synced slash commands to guild_id=%s", guild.id)
 
     def _warn_missing_channel_permissions(self, guild: discord.Guild) -> None:
-        """Log a warning if the notification channel is missing or lacks send/embed rights."""
-        channel_id = self.config.discord.notification_channel_id
-        if channel_id is None:
-            return
-        channel = guild.get_channel(channel_id)
-        if channel is None:
-            self._log.warning(
-                "Configured notification_channel_id=%s was not found in guild_id=%s.",
-                channel_id,
-                guild.id,
-            )
-            return
+        """Log a warning if any configured channel is missing or lacks send/embed rights."""
+        configured_channels = (
+            ("notification_channel_id", self.config.discord.notification_channel_id),
+            ("alerts_channel_id", self.config.discord.alerts_channel_id),
+            (
+                "deletion_request_channel_id",
+                self.config.discord.deletion_request_channel_id,
+            ),
+        )
         me = getattr(guild, "me", None)
-        if me is None:
-            return
-        perms = channel.permissions_for(me)
-        missing = [
-            name
-            for name in ("view_channel", "send_messages", "embed_links")
-            if not getattr(perms, name, False)
-        ]
-        if missing:
-            self._log.warning(
-                "Bot is missing permissions in notification_channel_id=%s: %s",
-                channel_id,
-                ", ".join(missing),
-            )
+        for key, channel_id in configured_channels:
+            if channel_id is None:
+                continue
+            channel = guild.get_channel(channel_id)
+            if channel is None:
+                self._log.warning(
+                    "Configured %s=%s was not found in guild_id=%s.",
+                    key,
+                    channel_id,
+                    guild.id,
+                )
+                continue
+            if me is None:
+                continue
+            perms = channel.permissions_for(me)
+            missing = [
+                name
+                for name in ("view_channel", "send_messages", "embed_links")
+                if not getattr(perms, name, False)
+            ]
+            if missing:
+                self._log.warning(
+                    "Bot is missing permissions in %s=%s: %s",
+                    key,
+                    channel_id,
+                    ", ".join(missing),
+                )
 
     async def setup_hook(self) -> None:
         """Verify Discord app connection, initialize persistence, and sync slash commands."""

@@ -151,23 +151,34 @@ class ApprovalWorkflow:
         self.arr = arr
         self._log = get_logger("approvals")
 
+    def _candidate_channel_ids(self, approval: PendingApproval) -> tuple[int, ...]:
+        """Return ordered Discord channel IDs to try for this approval's action type."""
+        if approval.action_type == ApprovalActionType.DELETE:
+            raw = (
+                self.config.discord.deletion_request_channel_id,
+                self.config.discord.alerts_channel_id,
+            )
+        else:
+            raw = (self.config.discord.notification_channel_id,)
+        return tuple(dict.fromkeys(cid for cid in raw if cid is not None))
+
     async def dispatch(self, approval: PendingApproval) -> None:
         """Send an approval prompt with Approve/Deny buttons to admins."""
         embed = build_approval_embed(approval)
         view = ApprovalView(approval_id=approval.id, workflow=self)
         self.bot.add_view(view)
 
-        channel_id = self.config.discord.notification_channel_id
-        if channel_id is not None:
+        mentions = " ".join(f"<@&{rid}>" for rid in self.config.discord.admin_role_ids)
+        if not mentions:
+            mentions = " ".join(
+                f"<@{uid}>" for uid in self.config.discord.admin_user_ids
+            )
+
+        for channel_id in self._candidate_channel_ids(approval):
             channel = await resolve_channel(self.bot, channel_id)
-            if channel is not None:
-                mentions = " ".join(
-                    f"<@&{rid}>" for rid in self.config.discord.admin_role_ids
-                )
-                if not mentions:
-                    mentions = " ".join(
-                        f"<@{uid}>" for uid in self.config.discord.admin_user_ids
-                    )
+            if channel is None:
+                continue
+            try:
                 msg = await channel.send(
                     content=mentions or None,
                     embed=embed,
@@ -177,6 +188,13 @@ class ApprovalWorkflow:
                     approval.id, message_id=msg.id, channel_id=channel.id
                 )
                 return
+            except discord.DiscordException as exc:
+                log_api_error(
+                    service="discord",
+                    operation="send_approval_prompt",
+                    error=exc,
+                    context=f"approval_id={approval.id} channel_id={channel_id}",
+                )
 
         for admin_id in self.config.discord.admin_user_ids:
             admin_user = await resolve_user(self.bot, admin_id)
