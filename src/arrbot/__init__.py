@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import aiohttp
@@ -18,7 +19,10 @@ from arrbot.config import (
 )
 from arrbot.logger import get_logger, log_api_error, setup_logging
 
-__version__ = "0.1.0"
+try:
+    __version__ = version("arrbot")
+except PackageNotFoundError:
+    __version__ = "0.0.0"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
