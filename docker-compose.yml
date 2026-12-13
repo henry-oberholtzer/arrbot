@@ -1,7 +1,7 @@
 services:
   arrbot:
-    build: .
-    # image: ghcr.io/your-org/arrbot:latest
+    image: ghcr.io/henry-oberholtzer/arrbot:latest
+    # build: .
     container_name: arrbot
     restart: unless-stopped
     environment:
