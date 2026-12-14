@@ -346,3 +346,35 @@ async def test_bot_on_ready_starts_and_close_stops_poller(tmp_path: Path) -> Non
     finally:
         await bot.close()
         assert bot.poller.is_running() is False
+
+
+async def test_poller_loop_interval_and_error_handler(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg_a = _make_config(tmp_path / "a", interval_seconds=45)
+    cfg_b = _make_config(tmp_path / "b", interval_seconds=90)
+    bot = _make_bot_stub()
+    arr = SimpleNamespace(
+        get_queue=AsyncMock(return_value=[]),
+        list_library=AsyncMock(return_value=[]),
+        get_history=AsyncMock(return_value=[]),
+    )
+
+    async with (
+        Database(cfg_a.database.path) as db_a,
+        Database(cfg_b.database.path) as db_b,
+    ):
+        poller_a = DownloadPoller(bot=bot, config=cfg_a, db=db_a, arr=arr)  # type: ignore[arg-type]
+        poller_b = DownloadPoller(bot=bot, config=cfg_b, db=db_b, arr=arr)  # type: ignore[arg-type]
+
+        assert poller_a.loop is not poller_b.loop
+        assert poller_a.loop.seconds == 45.0
+        assert poller_b.loop.seconds == 90.0
+
+        with caplog.at_level(logging.ERROR, logger="arrbot"):
+            await poller_a.loop._call_loop_function("error", RuntimeError("boom"))
+
+        assert any(
+            "service='poller'" in rec.getMessage() and "boom" in rec.getMessage()
+            for rec in caplog.records
+        )

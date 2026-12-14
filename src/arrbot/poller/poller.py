@@ -56,20 +56,20 @@ class DownloadPoller:
         self.arr = arr
         self._log = get_logger("poller")
         self._notified_request_ids: set[int] = set()
+        self.loop.change_interval(seconds=float(config.polling.interval_seconds))
 
-        @tasks.loop(seconds=float(config.polling.interval_seconds))
-        async def _poll_loop() -> None:
-            await self.poll_once()
+    @tasks.loop(seconds=60.0)
+    async def loop(self) -> None:
+        """Execute one polling cycle on the configured interval."""
+        await self.poll_once()
 
-        @_poll_loop.error
-        async def _on_poll_error(error: BaseException) -> None:
-            log_api_error(
-                service="poller",
-                operation="poll_loop",
-                error=str(error),
-            )
-
-        self.loop = _poll_loop
+    @loop.error
+    async def _on_poll_error(self, error: BaseException) -> None:
+        log_api_error(
+            service="poller",
+            operation="poll_loop",
+            error=str(error),
+        )
 
     def is_running(self) -> bool:
         """Return True if the background polling loop is currently active."""
