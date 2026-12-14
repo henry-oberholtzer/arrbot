@@ -87,6 +87,7 @@ def _make_mock_arr() -> SimpleNamespace:
         check_duplicate=AsyncMock(return_value=DuplicateCheckResult()),
         add_media=AsyncMock(),
         tag_requester=AsyncMock(),
+        untag_label=AsyncMock(return_value=True),
         request_series_season=AsyncMock(),
         search_existing=AsyncMock(),
         find_in_library=AsyncMock(return_value=None),

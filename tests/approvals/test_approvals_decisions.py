@@ -252,7 +252,9 @@ async def test_double_resolution_and_arr_failure_handling(tmp_path: Path) -> Non
         await db.close()
 
 
-async def test_deny_pending_deletion_marks_retained(tmp_path: Path) -> None:
+async def test_deny_pending_deletion_transfers_ownership_and_tags_admin(
+    tmp_path: Path,
+) -> None:
     cfg = _make_config(tmp_path)
     db = Database(cfg.database.path)
     await db.initialize()
@@ -276,6 +278,7 @@ async def test_deny_pending_deletion_marks_retained(tmp_path: Path) -> None:
             arr_id=12,
             status=RequestStatus.PENDING_DELETION,
         )
+        assert req.deleted_at is not None
         approval = await db.create_approval(
             action_type=ApprovalActionType.DELETE,
             requester_id=201,
@@ -288,12 +291,121 @@ async def test_deny_pending_deletion_marks_retained(tmp_path: Path) -> None:
         )
         view = ApprovalView(approval_id=approval.id, workflow=workflow)
 
-        admin_inter = _make_interaction(_make_user(100, "admin"))
+        admin = _make_user(100, "admin")
+        admin_inter = _make_interaction(admin)
         await view.deny_button.callback(admin_inter)
 
         arr.delete_media.assert_not_awaited()
+        arr.untag_label.assert_awaited_once_with("movie", 12, "201")
+        arr.tag_requester.assert_awaited_once_with("movie", 12, 100)
         updated_req = await db.get_request(req.id)
         assert updated_req is not None
-        assert updated_req.status == RequestStatus.RETAINED
+        assert updated_req.status == RequestStatus.COMPLETED
+        assert updated_req.user_id == 100
+        assert updated_req.username == str(admin)
+        assert updated_req.deleted_at is None
+
+        edit_embed = admin_inter.response.edit_message.await_args.kwargs["embed"]
+        outcome_field = next(f for f in edit_embed.fields if f.name == "Outcome")
+        assert outcome_field.value == f"Item retained on server by {admin}"
+        requester.send.assert_awaited_once()
+        assert (
+            requester.send.await_args.args[0]
+            == "Your request on **Arrival** has been removed! Additional requests on the title mean it will remain available on the server."
+        )
+    finally:
+        await db.close()
+
+
+async def test_deny_pending_deletion_keeps_shared_tv_tag_handles_duplicate_admin_and_arr_error(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    db = Database(cfg.database.path)
+    await db.initialize()
+    try:
+        arr = _make_mock_arr()
+        requester = _make_user(201, "alice")
+        bot = SimpleNamespace(
+            add_view=MagicMock(),
+            get_user=MagicMock(return_value=requester),
+            fetch_user=AsyncMock(return_value=requester),
+            get_channel=MagicMock(return_value=None),
+        )
+        workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        # Alice still has Season 2 active on the same show -> denying Season 1 should NOT untag Alice
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.COMPLETED,
+            season_mode="season",
+            season_number=2,
+        )
+        s1_req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.PENDING_DELETION,
+            season_mode="season",
+            season_number=1,
+        )
+        # Admin already holds an active request for Season 1 -> Alice's row is marked DELETED instead of duplicating
+        admin_req = await db.create_request(
+            user_id=100,
+            username="admin",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.COMPLETED,
+            season_mode="season",
+            season_number=1,
+        )
+        approval = await db.create_approval(
+            action_type=ApprovalActionType.DELETE,
+            requester_id=201,
+            requester_name="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=None,
+            request_id=s1_req.id,
+            season_mode="season",
+            season_number=1,
+        )
+        arr.find_in_library.return_value = LibraryItem(
+            media_type="tv",
+            arr_id=15,
+            external_id=371980,
+            title="Severance",
+            year=2022,
+            size_on_disk_gb=18.0,
+            monitored=True,
+            has_file=True,
+        )
+        arr.tag_requester.side_effect = ArrServiceError("sonarr", "tag", "offline")
+
+        view = ApprovalView(approval_id=approval.id, workflow=workflow)
+        admin = _make_user(100, "admin")
+        await view.deny_button.callback(_make_interaction(admin))
+
+        arr.untag_label.assert_not_awaited()
+        arr.tag_requester.assert_awaited_once_with("tv", 15, 100)
+        reloaded_s1 = await db.get_request(s1_req.id)
+        assert reloaded_s1 is not None
+        assert reloaded_s1.status == RequestStatus.DELETED
+        assert reloaded_s1.user_id == 201
+        reloaded_admin = await db.get_request(admin_req.id)
+        assert reloaded_admin is not None
+        assert reloaded_admin.status == RequestStatus.COMPLETED
+        requester.send.assert_awaited_once()
     finally:
         await db.close()

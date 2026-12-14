@@ -332,15 +332,16 @@ async def test_delete_shared_completed_media_retains_without_admin_approval(
         status=RequestStatus.COMPLETED,
     )
 
-    # First requester (Alice) releases her request -> retained immediately without admin approval
+    # First requester (Alice) releases her request -> marked deleted immediately without admin approval and untagged
     alice_inter = _make_interaction(alice)
     await bot._on_delete_confirmed(alice_inter, movie)
-    assert (await db.get_request(alice_req.id)).status == RequestStatus.RETAINED  # type: ignore[union-attr]
+    assert (await db.get_request(alice_req.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
     assert (await db.get_request(bob_req.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
     assert (
         "kept for other requester"
         in alice_inter.response.edit_message.await_args.kwargs["content"]
     )
+    arr.untag_label.assert_awaited_once_with("movie", 44, "201")
     dispatcher.assert_not_awaited()
     arr.delete_media.assert_not_awaited()
 

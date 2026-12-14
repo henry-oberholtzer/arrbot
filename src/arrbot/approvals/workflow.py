@@ -12,7 +12,12 @@ from arrbot.approvals.executor import (
     find_lookup_payload,
 )
 from arrbot.approvals.view import ApprovalView, build_approval_embed
-from arrbot.arr_service import ArrService, SeasonSelection, format_season_label
+from arrbot.arr_service import (
+    ArrService,
+    ArrServiceError,
+    SeasonSelection,
+    format_season_label,
+)
 from arrbot.config import AppConfig
 from arrbot.db import (
     ApprovalActionType,
@@ -136,6 +141,62 @@ class ApprovalWorkflow:
             prefer_channel=False,
         )
 
+    async def _handle_denied_delete(
+        self, resolved: PendingApproval, admin_user: Any
+    ) -> None:
+        """Transfer a denied delete request to the denying admin and sync *arr tags."""
+        if resolved.request_id is not None:
+            existing_admin_req = await self.db.find_active_request(
+                media_type=resolved.media_type,
+                external_id=resolved.external_id,
+                user_id=admin_user.id,
+                season_mode=resolved.season_mode,
+                season_number=(
+                    resolved.season_number if resolved.season_mode == "season" else None
+                ),
+            )
+            if existing_admin_req is not None:
+                await self.db.update_request_status(
+                    resolved.request_id, RequestStatus.DELETED
+                )
+            else:
+                await self.db.transfer_request_ownership(
+                    resolved.request_id,
+                    new_user_id=admin_user.id,
+                    new_username=str(admin_user),
+                    status=RequestStatus.COMPLETED,
+                )
+
+        try:
+            arr_id = resolved.arr_id
+            if arr_id is None:
+                existing = await self.arr.find_in_library(
+                    resolved.media_type, resolved.external_id
+                )
+                if existing is not None:
+                    arr_id = existing.arr_id
+
+            if arr_id is not None:
+                if resolved.requester_id != admin_user.id:
+                    remaining_requester_reqs = await self.db.find_active_requests(
+                        media_type=resolved.media_type,
+                        external_id=resolved.external_id,
+                        user_id=resolved.requester_id,
+                    )
+                    if not remaining_requester_reqs:
+                        await self.arr.untag_label(
+                            resolved.media_type, arr_id, str(resolved.requester_id)
+                        )
+                await self.arr.tag_requester(resolved.media_type, arr_id, admin_user.id)
+        except ArrServiceError as exc:
+            log_api_error(
+                service="radarr" if resolved.media_type == "movie" else "sonarr",
+                operation="sync_denied_delete_tags",
+                error=exc,
+                user_id=admin_user.id,
+                context=f"approval_id={resolved.id} external_id={resolved.external_id}",
+            )
+
     async def handle_decision(
         self,
         interaction: discord.Interaction,
@@ -199,20 +260,23 @@ class ApprovalWorkflow:
                 f"{action_word} by {interaction.user}: {outcome_note}"
             )
         else:
-            if resolved.request_id is not None:
-                if resolved.action_type == ApprovalActionType.REQUEST:
+            if resolved.action_type == ApprovalActionType.REQUEST:
+                if resolved.request_id is not None:
                     await self.db.update_request_status(
                         resolved.request_id, RequestStatus.REJECTED
                     )
-                elif resolved.action_type == ApprovalActionType.DELETE:
-                    await self.db.update_request_status(
-                        resolved.request_id, RequestStatus.RETAINED
-                    )
-            outcome_note = f"Denied by {interaction.user}."
-            user_message = (
-                f"Your {resolved.action_type.value} for **{display_title}** was "
-                f"denied by {interaction.user}."
-            )
+                outcome_note = f"Denied by {interaction.user}."
+                user_message = (
+                    f"Your {resolved.action_type.value} for **{display_title}** was "
+                    f"denied by {interaction.user}."
+                )
+            else:
+                await self._handle_denied_delete(resolved, interaction.user)
+                outcome_note = f"Item retained on server by {interaction.user}"
+                user_message = (
+                    f"Your request on **{display_title}** has been removed! "
+                    "Additional requests on the title mean it will remain available on the server."
+                )
 
         view.disable_all()
         view.stop()

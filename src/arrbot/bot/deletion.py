@@ -7,7 +7,12 @@ from collections.abc import Sequence
 
 import discord
 
-from arrbot.arr_service import LibraryItem, SeasonInfo, SeasonSelection
+from arrbot.arr_service import (
+    ArrServiceError,
+    LibraryItem,
+    SeasonInfo,
+    SeasonSelection,
+)
 from arrbot.bot.base import ArrBotBase
 from arrbot.bot.constants import (
     INCOMPLETE_REQUEST_STATUSES,
@@ -20,7 +25,7 @@ from arrbot.db import (
     MediaRequest,
     RequestStatus,
 )
-from arrbot.logger import log_media_deletion, log_media_request
+from arrbot.logger import log_api_error, log_media_deletion, log_media_request
 from arrbot.permissions import is_admin
 from arrbot.views import (
     DeleteConfirmView,
@@ -571,14 +576,40 @@ class DeleteCommandsMixin(ArrBotBase):
             ]
             if other_active:
                 for req in caller_reqs:
-                    await self.db.update_request_status(req.id, RequestStatus.RETAINED)
+                    await self.db.update_request_status(req.id, RequestStatus.DELETED)
                     log_media_request(
                         user_id=interaction.user.id,
                         username=str(interaction.user),
                         media_type=req.media_type,
                         title=display_title,
                         external_id=req.external_id,
-                        status="retained",
+                        status="deleted",
+                    )
+                try:
+                    arr_id = item.arr_id
+                    if arr_id is None:
+                        found_lib = await self.arr.find_in_library(
+                            item.media_type, item.external_id
+                        )
+                        if found_lib is not None:
+                            arr_id = found_lib.arr_id
+                    if arr_id is not None:
+                        remaining_user_reqs = await self.db.find_active_requests(
+                            media_type=item.media_type,
+                            external_id=item.external_id,
+                            user_id=interaction.user.id,
+                        )
+                        if not remaining_user_reqs:
+                            await self.arr.untag_label(
+                                item.media_type, arr_id, str(interaction.user.id)
+                            )
+                except ArrServiceError as exc:
+                    log_api_error(
+                        service="radarr" if item.media_type == "movie" else "sonarr",
+                        operation="untag_released_requester",
+                        error=exc,
+                        user_id=interaction.user.id,
+                        context=f"external_id={item.external_id}",
                     )
                 await _edit_or_send(
                     interaction,
