@@ -148,6 +148,22 @@ class LibraryItem:
                 return season
         return None
 
+    @property
+    def deletable_seasons(self) -> tuple[SeasonInfo, ...]:
+        """Return TV seasons with at least one downloaded episode file."""
+        if self.media_type != "tv":
+            return ()
+        return tuple(season for season in self.seasons if season.has_any_file)
+
+
+def is_deletable_library_item(item: LibraryItem) -> bool:
+    """Return True when a library movie or TV series has downloaded content to delete."""
+    if not item.has_file:
+        return False
+    if item.media_type == "tv" and item.seasons:
+        return bool(item.deletable_seasons)
+    return True
+
 
 @dataclass(frozen=True, slots=True)
 class QueueItem:
@@ -1096,6 +1112,137 @@ class ArrService:
                 "search_existing",
                 lambda: client.command.execute("SeriesSearch", seriesId=arr_id),
             )
+
+    async def _season_episode_file_ids(
+        self, arr_id: int, season_number: int
+    ) -> list[int]:
+        """Return Sonarr episodeFile IDs belonging to ``season_number``."""
+        raw_files = await self._call(
+            "sonarr",
+            "get_episode_files",
+            lambda: self._sonarr.episode_file.get(series_id=arr_id),
+        )
+        if isinstance(raw_files, dict):
+            file_entries = [raw_files]
+        elif isinstance(raw_files, list):
+            file_entries = [f for f in raw_files if isinstance(f, dict)]
+        else:
+            file_entries = []
+        if not file_entries:
+            return []
+
+        file_ids: list[int] = []
+        needs_episode_lookup = False
+        for entry in file_entries:
+            file_id = _extract_int(entry.get("id"))
+            if file_id is None or file_id <= 0:
+                continue
+            entry_season = _extract_int(entry.get("seasonNumber"))
+            if entry_season is None:
+                needs_episode_lookup = True
+            elif entry_season == season_number:
+                file_ids.append(file_id)
+
+        if not needs_episode_lookup:
+            return file_ids
+
+        raw_episodes = await self._call(
+            "sonarr",
+            "get_episodes",
+            lambda: self._sonarr.episode.get(series_id=arr_id),
+        )
+        ep_entries = (
+            [raw_episodes]
+            if isinstance(raw_episodes, dict)
+            else (raw_episodes if isinstance(raw_episodes, list) else [])
+        )
+        mapped_ids = {
+            ep_file_id
+            for ep in ep_entries
+            if isinstance(ep, dict)
+            and _extract_int(ep.get("seasonNumber")) == season_number
+            and (ep_file_id := _extract_int(ep.get("episodeFileId"))) is not None
+            and ep_file_id > 0
+        }
+        for entry in file_entries:
+            file_id = _extract_int(entry.get("id"))
+            if (
+                file_id is not None
+                and file_id > 0
+                and _extract_int(entry.get("seasonNumber")) is None
+                and file_id in mapped_ids
+            ):
+                file_ids.append(file_id)
+        return file_ids
+
+    async def delete_series_season(self, arr_id: int, season_number: int) -> bool:
+        """Delete a TV season's files, cancel its queue items, and unmonitor it.
+
+        Deletes the entire series from Sonarr if no other downloaded, monitored, or
+        future-monitored seasons remain. Returns True when the whole series was deleted.
+        """
+        if arr_id <= 0:
+            raise ValueError("arr_id must be positive.")
+        if season_number < 0:
+            raise ValueError("season_number cannot be negative.")
+
+        series_data = await self._fetch_raw_item("tv", arr_id)
+        external_id = _extract_external_id("tv", series_data)
+
+        has_other_queue = False
+        for queue_item in await self.get_queue("tv", include_completed=False):
+            matches_series = queue_item.arr_id == arr_id or (
+                external_id > 0 and queue_item.external_id == external_id
+            )
+            if not matches_series:
+                continue
+            if queue_item.season_number == season_number:
+                await self.remove_from_queue(
+                    "tv", queue_item.queue_id, remove_from_client=True
+                )
+            else:
+                has_other_queue = True
+
+        for file_id in await self._season_episode_file_ids(arr_id, season_number):
+            await self._call(
+                "sonarr",
+                "delete_episode_file",
+                lambda fid=file_id: self._sonarr.episode_file.delete(item_id=fid),
+            )
+
+        raw_seasons = series_data.get("seasons")
+        if isinstance(raw_seasons, list):
+            for entry in raw_seasons:
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("seasonNumber") == season_number
+                ):
+                    entry["monitored"] = False
+
+        updated_raw = await self._call(
+            "sonarr",
+            "update_series",
+            lambda: self._sonarr.series.update(series_data),
+        )
+        effective_raw = (
+            updated_raw
+            if isinstance(updated_raw, dict) and updated_raw.get("id")
+            else series_data
+        )
+        updated_item = _normalize_library_item("tv", effective_raw)
+        other_seasons = [
+            s for s in updated_item.seasons if s.season_number != season_number
+        ]
+        keep_series = (
+            any(s.has_any_file or s.monitored for s in other_seasons)
+            or updated_item.monitor_new_items == "all"
+            or has_other_queue
+        )
+        if keep_series:
+            return False
+
+        await self.delete_media("tv", arr_id, delete_files=True)
+        return True
 
     async def delete_media(
         self,

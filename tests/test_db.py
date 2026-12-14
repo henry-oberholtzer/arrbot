@@ -816,3 +816,81 @@ async def test_media_report_lifecycle_and_validation(db: Database) -> None:
             external_id=1,
             issue="Broken",
         )
+
+
+async def test_mark_season_requests_deleted_and_report_season_fields(
+    db: Database,
+) -> None:
+    s1_req = await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=1,
+    )
+    future_resolved_s2 = await db.create_request(
+        user_id=11,
+        username="bob",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.COMPLETED,
+        season_mode="future",
+        baseline_season_number=1,
+    )
+    await db.update_request_status(
+        future_resolved_s2.id,
+        RequestStatus.COMPLETED,
+        tracked_season_number=2,
+    )
+    s2_req = await db.create_request(
+        user_id=12,
+        username="charlie",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.DOWNLOADING,
+        season_mode="season",
+        season_number=2,
+    )
+    future_unresolved = await db.create_request(
+        user_id=13,
+        username="dana",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.PENDING,
+        season_mode="future",
+        baseline_season_number=2,
+    )
+
+    updated_count = await db.mark_season_requests_deleted(
+        media_type="tv",
+        external_id=371980,
+        season_number=2,
+    )
+    assert updated_count == 2
+    assert (await db.get_request(s2_req.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+    assert (await db.get_request(future_resolved_s2.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+    assert (await db.get_request(s1_req.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
+    assert (await db.get_request(future_unresolved.id)).status == RequestStatus.PENDING  # type: ignore[union-attr]
+
+    season_report = await db.create_report(
+        reporter_id=10,
+        reporter_name="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        issue="Missing subtitles in S02E01",
+        season_mode="season",
+        season_number=2,
+    )
+    assert season_report.season_mode == "season"
+    assert season_report.season_number == 2
+    fetched = await db.get_report(season_report.id)
+    assert fetched is not None
+    assert fetched.season_mode == "season"
+    assert fetched.season_number == 2

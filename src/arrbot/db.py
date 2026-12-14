@@ -73,6 +73,13 @@ ACTIVE_REQUEST_STATUSES = (
     RequestStatus.DOWNLOADING,
     RequestStatus.COMPLETED,
 )
+DELETABLE_REQUEST_STATUSES = (
+    RequestStatus.APPROVED,
+    RequestStatus.PENDING,
+    RequestStatus.DOWNLOADING,
+    RequestStatus.COMPLETED,
+    RequestStatus.PENDING_DELETION,
+)
 
 
 class DatabaseError(Exception):
@@ -155,6 +162,8 @@ class MediaReport:
     resolution_note: str | None
     resolved_at: datetime | None
     created_at: datetime
+    season_number: int | None = None
+    season_mode: str | None = None
 
 
 _SCHEMA_SQL = """
@@ -228,7 +237,9 @@ CREATE TABLE IF NOT EXISTS media_reports (
     resolved_by INTEGER,
     resolution_note TEXT,
     resolved_at TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    season_number INTEGER,
+    season_mode TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_reports_status
@@ -350,6 +361,8 @@ def _row_to_report(row: aiosqlite.Row) -> MediaReport:
         resolution_note=row["resolution_note"],
         resolved_at=resolved_at,
         created_at=_parse_dt(row["created_at"]),
+        season_number=row["season_number"],
+        season_mode=row["season_mode"],
     )
 
 
@@ -407,6 +420,14 @@ class Database:
         await self._ensure_columns(
             conn,
             "pending_approvals",
+            (
+                ("season_number", "INTEGER"),
+                ("season_mode", "TEXT"),
+            ),
+        )
+        await self._ensure_columns(
+            conn,
+            "media_reports",
             (
                 ("season_number", "INTEGER"),
                 ("season_mode", "TEXT"),
@@ -637,6 +658,54 @@ class Database:
         cursor = await conn.execute(
             f"UPDATE media_requests SET status = ?, updated_at = ? WHERE {where_sql}",
             [resolved_status.value, timestamp, *where_params],
+        )
+        await conn.commit()
+        return cursor.rowcount
+
+    async def mark_season_requests_deleted(
+        self,
+        *,
+        media_type: str,
+        external_id: int,
+        season_number: int,
+        from_statuses: Sequence[RequestStatus] | None = None,
+        updated_at: datetime | None = None,
+    ) -> int:
+        """Mark season-scoped and resolved future-season requests as deleted."""
+        conn = self._require_conn()
+        normalized_type = _validate_media_type(media_type)
+        if season_number < 0:
+            raise ValueError("season_number cannot be negative.")
+        target_statuses = (
+            tuple(from_statuses)
+            if from_statuses is not None
+            else DELETABLE_REQUEST_STATUSES
+        )
+        if not target_statuses:
+            raise ValueError("from_statuses cannot be empty.")
+        placeholders = ", ".join("?" for _ in target_statuses)
+        timestamp = _format_dt(_utc_now(updated_at))
+        cursor = await conn.execute(
+            f"""
+            UPDATE media_requests
+            SET status = ?, updated_at = ?
+            WHERE media_type = ?
+              AND external_id = ?
+              AND status IN ({placeholders})
+              AND (
+                  (season_mode = 'season' AND season_number = ?)
+                  OR (season_mode = 'future' AND tracked_season_number = ?)
+              )
+            """,
+            [
+                RequestStatus.DELETED.value,
+                timestamp,
+                normalized_type,
+                external_id,
+                *(RequestStatus(s).value for s in target_statuses),
+                season_number,
+                season_number,
+            ],
         )
         await conn.commit()
         return cursor.rowcount
@@ -896,12 +965,17 @@ class Database:
         message_id: int | None = None,
         channel_id: int | None = None,
         created_at: datetime | None = None,
+        season_number: int | None = None,
+        season_mode: str | None = None,
     ) -> MediaReport:
         """Create and persist an open media issue report."""
         normalized_type = _validate_media_type(media_type)
         cleaned_issue = issue.strip()
         if not cleaned_issue:
             raise ValueError("Report issue description cannot be empty.")
+        resolved_mode, resolved_season = _validate_season_fields(
+            season_mode, season_number
+        )
 
         conn = self._require_conn()
         timestamp = _format_dt(_utc_now(created_at))
@@ -909,9 +983,10 @@ class Database:
             """
             INSERT INTO media_reports (
                 reporter_id, reporter_name, media_type, title, external_id,
-                arr_id, issue, status, message_id, channel_id, created_at
+                arr_id, issue, status, message_id, channel_id, created_at,
+                season_number, season_mode
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 reporter_id,
@@ -925,6 +1000,8 @@ class Database:
                 message_id,
                 channel_id,
                 timestamp,
+                resolved_season,
+                resolved_mode,
             ),
         )
         await conn.commit()

@@ -14,9 +14,11 @@ from arrbot.arr_service import (
     ArrService,
     ArrServiceError,
     DuplicateMediaError,
+    LibraryItem,
     SeasonInfo,
     SeasonSelection,
     format_season_label,
+    is_deletable_library_item,
     parse_arr_url,
 )
 from arrbot.config import parse_config
@@ -77,6 +79,13 @@ def _make_mock_sonarr() -> SimpleNamespace:
             add=AsyncMock(return_value={}),
             update=AsyncMock(return_value={}),
             delete=AsyncMock(return_value=True),
+        ),
+        episode_file=SimpleNamespace(
+            get=AsyncMock(return_value=[]),
+            delete=AsyncMock(return_value=None),
+        ),
+        episode=SimpleNamespace(
+            get=AsyncMock(return_value=[]),
         ),
         tag=SimpleNamespace(
             get=AsyncMock(return_value=[]),
@@ -958,3 +967,180 @@ async def test_list_tags_tag_label_untag_label_and_library_item_tags() -> None:
     assert sonarr.series.update.await_args.args[0]["tags"] == [9]
     sonarr.series.get.return_value["tags"] = [9]
     assert await service.tag_label("tv", 55, "unclaimed") is False
+
+
+def test_is_deletable_library_item_and_deletable_seasons() -> None:
+    completed_movie = LibraryItem(
+        media_type="movie",
+        arr_id=1,
+        external_id=10,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=12.0,
+        monitored=True,
+        has_file=True,
+    )
+    pending_movie = LibraryItem(
+        media_type="movie",
+        arr_id=2,
+        external_id=11,
+        title="Dune",
+        year=2021,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+    )
+    assert is_deletable_library_item(completed_movie) is True
+    assert completed_movie.deletable_seasons == ()
+    assert is_deletable_library_item(pending_movie) is False
+
+    mixed_series = LibraryItem(
+        media_type="tv",
+        arr_id=3,
+        external_id=20,
+        title="Severance",
+        year=2022,
+        size_on_disk_gb=18.0,
+        monitored=True,
+        has_file=True,
+        seasons=(
+            SeasonInfo(1, True, 9, 9, 9, 14.0),
+            SeasonInfo(2, True, 4, 2, 10, 4.0),
+            SeasonInfo(3, True, 0, 0, 10, 0.0),
+        ),
+    )
+    assert is_deletable_library_item(mixed_series) is True
+    assert [s.season_number for s in mixed_series.deletable_seasons] == [1, 2]
+
+    pending_series = LibraryItem(
+        media_type="tv",
+        arr_id=4,
+        external_id=21,
+        title="Pending Show",
+        year=2025,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+        seasons=(SeasonInfo(1, True, 0, 0, 8, 0.0),),
+    )
+    assert is_deletable_library_item(pending_series) is False
+
+    legacy_series = LibraryItem(
+        media_type="tv",
+        arr_id=5,
+        external_id=22,
+        title="Legacy Show",
+        year=2020,
+        size_on_disk_gb=10.0,
+        monitored=True,
+        has_file=True,
+    )
+    assert is_deletable_library_item(legacy_series) is True
+
+
+async def test_delete_series_season_keeps_series_when_other_seasons_remain() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    raw_series = {
+        "id": 55,
+        "tvdbId": 371980,
+        "title": "Severance",
+        "monitored": True,
+        "monitorNewItems": "none",
+        "seasons": [
+            {
+                "seasonNumber": 1,
+                "monitored": True,
+                "statistics": {"episodeCount": 9, "episodeFileCount": 9, "totalEpisodeCount": 9},
+            },
+            {
+                "seasonNumber": 2,
+                "monitored": True,
+                "statistics": {"episodeCount": 4, "episodeFileCount": 2, "totalEpisodeCount": 10},
+            },
+        ],
+    }
+    sonarr.series.get.return_value = raw_series
+    sonarr.series.update.side_effect = lambda payload: payload
+    sonarr.queue.get.return_value = {
+        "records": [
+            {
+                "id": 901,
+                "seriesId": 55,
+                "series": {"id": 55, "tvdbId": 371980, "title": "Severance"},
+                "episode": {"seasonNumber": 2},
+                "status": "downloading",
+                "size": 1000,
+                "sizeleft": 500,
+            },
+            {
+                "id": 902,
+                "seriesId": 55,
+                "series": {"id": 55, "tvdbId": 371980, "title": "Severance"},
+                "episode": {"seasonNumber": 1},
+                "status": "downloading",
+                "size": 1000,
+                "sizeleft": 200,
+            },
+        ],
+        "totalRecords": 2,
+    }
+    sonarr.episode_file.get.return_value = [
+        {"id": 301, "seasonNumber": 1},
+        {"id": 302, "seasonNumber": 2},
+        {"id": 303},  # missing seasonNumber -> resolved via episode.get
+    ]
+    sonarr.episode.get.return_value = [
+        {"id": 1, "seasonNumber": 2, "episodeFileId": 303},
+    ]
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+    series_deleted = await service.delete_series_season(55, 2)
+
+    assert series_deleted is False
+    sonarr.queue.delete.assert_awaited_once_with(
+        item_id=901, remove_from_client=True, blocklist=False
+    )
+    deleted_file_ids = [
+        call.kwargs["item_id"] for call in sonarr.episode_file.delete.await_args_list
+    ]
+    assert deleted_file_ids == [302, 303]
+    updated_payload = sonarr.series.update.await_args.args[0]
+    assert updated_payload["seasons"][1]["monitored"] is False
+    assert updated_payload["seasons"][0]["monitored"] is True
+    sonarr.series.delete.assert_not_awaited()
+
+
+async def test_delete_series_season_deletes_series_when_no_seasons_remain() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    sonarr.series.get.return_value = {
+        "id": 56,
+        "tvdbId": 371981,
+        "title": "Miniseries",
+        "monitored": True,
+        "monitorNewItems": "none",
+        "seasons": [
+            {
+                "seasonNumber": 1,
+                "monitored": True,
+                "statistics": {"episodeCount": 6, "episodeFileCount": 6, "totalEpisodeCount": 6},
+            },
+            {
+                "seasonNumber": 0,
+                "monitored": False,
+                "statistics": {"episodeCount": 2, "episodeFileCount": 0, "totalEpisodeCount": 2},
+            },
+        ],
+    }
+    sonarr.series.update.side_effect = lambda payload: payload
+    sonarr.episode_file.get.return_value = [{"id": 401, "seasonNumber": 1}]
+
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+    series_deleted = await service.delete_series_season(56, 1)
+
+    assert series_deleted is True
+    sonarr.episode_file.delete.assert_awaited_once_with(item_id=401)
+    sonarr.series.delete.assert_awaited_once_with(
+        item_id=56, delete_files=True, add_exclusion=False
+    )
