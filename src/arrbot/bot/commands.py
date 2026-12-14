@@ -28,21 +28,20 @@ def register_bot_commands(bot: Any) -> None:
     sync_group = app_commands.Group(
         name="sync",
         description="Admin: sync Radarr or Sonarr tags with tracked requests",
-        parent=request_group,
     )
 
     @sync_group.command(
         name="tv",
         description="Admin: sync Sonarr series tags with tracked requests",
     )
-    async def request_sync_tv(interaction: discord.Interaction) -> None:
+    async def sync_tv(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="tv")
 
     @sync_group.command(
         name="movie",
         description="Admin: sync Radarr movie tags with tracked requests",
     )
-    async def request_sync_movie(interaction: discord.Interaction) -> None:
+    async def sync_movie(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="movie")
 
     delete_group = app_commands.Group(
@@ -79,24 +78,31 @@ def register_bot_commands(bot: Any) -> None:
     async def help_command(interaction: discord.Interaction) -> None:
         await bot.handle_help_command(interaction)
 
-    requests_group = app_commands.Group(
-        name="requests",
-        description="Inspect personal request history, quota usage, and user totals",
-    )
-
-    @requests_group.command(
+    @app_commands.command(
         name="me",
         description="View your own requests, statuses, and remaining quota",
     )
-    @app_commands.describe(
-        status="Optional status filter (e.g. downloading, completed)"
+    @app_commands.describe(status="Optional status filter")
+    @app_commands.choices(
+        status=[
+            app_commands.Choice(name="Pending Approval", value="pending_approval"),
+            app_commands.Choice(name="Approved", value="approved"),
+            app_commands.Choice(name="Pending", value="pending"),
+            app_commands.Choice(name="Downloading", value="downloading"),
+            app_commands.Choice(name="Completed", value="completed"),
+            app_commands.Choice(name="Rejected", value="rejected"),
+            app_commands.Choice(name="Failed", value="failed"),
+        ]
     )
-    async def requests_me(
-        interaction: discord.Interaction, status: str | None = None
+    async def me_command(
+        interaction: discord.Interaction,
+        status: app_commands.Choice[str] | None = None,
     ) -> None:
-        await bot.handle_my_requests_command(interaction, status=status)
+        await bot.handle_my_requests_command(
+            interaction, status=status.value if status is not None else None
+        )
 
-    @requests_group.command(
+    @app_commands.command(
         name="users",
         description="Admin: view per-user request counts and GB totals",
     )
@@ -104,7 +110,7 @@ def register_bot_commands(bot: Any) -> None:
         user="Optional specific user to inspect",
         all_time="Include all-time totals instead of only the rolling quota window",
     )
-    async def requests_users(
+    async def users_command(
         interaction: discord.Interaction,
         user: discord.User | None = None,
         all_time: bool = False,
@@ -159,10 +165,12 @@ def register_bot_commands(bot: Any) -> None:
         await bot.handle_resolve_command(interaction, report_id=report_id, note=note)
 
     bot.tree.add_command(request_group)
+    bot.tree.add_command(sync_group)
     bot.tree.add_command(delete_group)
     bot.tree.add_command(report_group)
     bot.tree.add_command(resolve_command)
     bot.tree.add_command(status_command)
     bot.tree.add_command(help_command)
-    bot.tree.add_command(requests_group)
+    bot.tree.add_command(me_command)
+    bot.tree.add_command(users_command)
     bot.tree.on_error = bot.on_app_command_error

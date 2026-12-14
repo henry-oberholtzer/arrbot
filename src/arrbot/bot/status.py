@@ -26,7 +26,7 @@ _UNOWNED_HIDDEN_STATUSES = (
 
 
 class StatusCommandsMixin(ArrBotBase):
-    """Slash command handlers for ``/status``, ``/requests``, and ``/help``."""
+    """Slash command handlers for ``/status``, ``/me``, ``/users``, and ``/help``."""
 
     def _format_quota_footer(
         self,
@@ -293,7 +293,7 @@ class StatusCommandsMixin(ArrBotBase):
 
         info_lines = [
             "- `/status` — View active downloads, completed media, and your quota",
-            "- `/requests me [status]` — View your tracked requests and remaining quota",
+            "- `/me [status]` — View your tracked requests and remaining quota",
             "- `/help` — Show this help message",
         ]
 
@@ -309,9 +309,9 @@ class StatusCommandsMixin(ArrBotBase):
                 (
                     "Admin Commands",
                     [
-                        "- `/requests users [user] [all_time]` — View per-user request counts and GB totals",
-                        "- `/request sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
-                        "- `/request sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
+                        "- `/users [user] [all_time]` — View per-user request counts and GB totals",
+                        "- `/sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
+                        "- `/sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
                         "- `/delete movie|tv <name>` — Can also delete or cancel other users' requests and unclaimed library items",
                         "- `/resolve <report_id> [note]` — Resolve an open media issue report",
                     ],

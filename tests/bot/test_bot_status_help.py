@@ -104,10 +104,10 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
     assert "- `/report tv <name> <issue>`" in content
     assert "downloaded media requires admin approval" in content
     assert "- `/status`" in content
-    assert "- `/requests me [status]`" in content
+    assert "- `/me [status]`" in content
     assert "- `/help`" in content
-    assert "/requests users" not in content
-    assert "/request sync" not in content
+    assert "/users" not in content
+    assert "/sync" not in content
     assert "/resolve" not in content
 
 
@@ -132,9 +132,9 @@ async def test_help_command_shows_admin_commands_for_admin_user_and_role(
 
         assert "### Admin Commands" in content
         admin_section = content.split("### Admin Commands", maxsplit=1)[1]
-        assert "- `/requests users [user] [all_time]`" in admin_section
-        assert "- `/request sync movie`" in admin_section
-        assert "- `/request sync tv`" in admin_section
+        assert "- `/users [user] [all_time]`" in admin_section
+        assert "- `/sync movie`" in admin_section
+        assert "- `/sync tv`" in admin_section
         assert "- `/resolve <report_id> [note]`" in admin_section
         assert "requires admin approval" not in content
 
@@ -187,7 +187,7 @@ async def test_requests_me_excludes_deleted_cancelled_and_pending_deletion_but_s
             status=RequestStatus.DELETED,
         )
 
-    me_inter = _make_interaction(user, command_name="requests me")
+    me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
     embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
     assert embed.fields[0].name == "Tracked Requests (2)"
@@ -198,7 +198,7 @@ async def test_requests_me_excludes_deleted_cancelled_and_pending_deletion_but_s
     assert "Pending Deletion Movie" not in field_text
     assert "Deleted Movie" not in field_text
 
-    deleted_filter_inter = _make_interaction(user, command_name="requests me")
+    deleted_filter_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(deleted_filter_inter, status="deleted")
     filtered_embed: discord.Embed = (
         deleted_filter_inter.followup.send.await_args.kwargs["embed"]
@@ -225,7 +225,7 @@ async def test_requests_me_shows_all_requests_and_chunks_for_discord_limits(
             status=RequestStatus.COMPLETED if idx < 20 else RequestStatus.REJECTED,
         )
 
-    me_inter = _make_interaction(user, command_name="requests me")
+    me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
 
     sent_embeds = [
@@ -259,7 +259,7 @@ async def test_requests_me_paginates_across_multiple_embeds_when_very_large(
             status=RequestStatus.COMPLETED,
         )
 
-    me_inter = _make_interaction(user, command_name="requests me")
+    me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
 
     sent_embeds = [
@@ -303,7 +303,7 @@ async def test_requests_users_target_chunks_fields_and_paginates_within_discord_
             season_mode="future",
         )
 
-    inter = _make_interaction(admin, command_name="requests users")
+    inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(inter, target_user=target)
 
     sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
@@ -335,7 +335,7 @@ async def test_requests_users_target_chunks_fields_and_paginates_within_discord_
             status=RequestStatus.COMPLETED,
         )
 
-    large_inter = _make_interaction(admin, command_name="requests users")
+    large_inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(large_inter, target_user=target)
 
     large_embeds = [
@@ -365,14 +365,14 @@ async def test_requests_users_target_handles_empty_history_and_long_username(
     long_target = _make_user(299, "x" * 300)
 
     # Empty all-users totals produces clean empty-state message
-    empty_all_inter = _make_interaction(admin, command_name="requests users")
+    empty_all_inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(empty_all_inter)
     empty_all_embed: discord.Embed = empty_all_inter.followup.send.await_args.kwargs[
         "embed"
     ]
     assert empty_all_embed.description == "No counted user requests in this window."
 
-    inter = _make_interaction(admin, command_name="requests users")
+    inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(inter, target_user=long_target)
 
     sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
@@ -392,7 +392,7 @@ async def test_requests_users_target_handles_empty_history_and_long_username(
         size_gb=1.0,
         status=RequestStatus.COMPLETED,
     )
-    long_title_inter = _make_interaction(admin, command_name="requests users")
+    long_title_inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(
         long_title_inter, target_user=long_target
     )
@@ -422,7 +422,7 @@ async def test_requests_users_all_users_paginates_past_25_and_description_limit(
             status=RequestStatus.COMPLETED,
         )
 
-    inter = _make_interaction(admin, command_name="requests users")
+    inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(inter, all_time=True)
 
     sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
@@ -531,7 +531,7 @@ async def test_requests_me_and_users_show_other_quota_counted_requesters(
         season_number=2,
     )
 
-    # Cancelled request for alice (also shared with bob): hidden in /requests me, shown without suffix in /requests users
+    # Cancelled request for alice (also shared with bob): hidden in /me, shown without suffix in /users
     await db.create_request(
         user_id=201,
         username="alice",
@@ -551,7 +551,7 @@ async def test_requests_me_and_users_show_other_quota_counted_requesters(
         status=RequestStatus.COMPLETED,
     )
 
-    me_inter = _make_interaction(alice, command_name="requests me")
+    me_inter = _make_interaction(alice, command_name="me")
     await bot.handle_my_requests_command(me_inter)
     me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
     me_text = "\n".join(f.value or "" for f in me_embed.fields)
@@ -566,7 +566,7 @@ async def test_requests_me_and_users_show_other_quota_counted_requesters(
     assert "**Severance (Season 1)** [TV, `completed`, 10.0 GB]" in me_text
     assert "Cancelled Shared" not in me_text
 
-    admin_inter = _make_interaction(admin, command_name="requests users")
+    admin_inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(admin_inter, target_user=alice)
     admin_embed: discord.Embed = admin_inter.followup.send.await_args.kwargs["embed"]
     admin_text = "\n".join(f.value or "" for f in admin_embed.fields[1:])
@@ -580,3 +580,16 @@ async def test_requests_me_and_users_show_other_quota_counted_requesters(
     )
     assert "**Severance (Season 1)** [TV, `completed`, 10.0 GB]" in admin_text
     assert "**Cancelled Shared** [MOVIE, `cancelled`, 3.0 GB]" in admin_text
+
+    # Invoking the /me app command directly with a Choice filters by that status
+    me_cmd = bot.tree.get_command("me")
+    assert me_cmd is not None
+    choice_inter = _make_interaction(alice, command_name="me")
+    await me_cmd.callback(
+        choice_inter,  # type: ignore[arg-type]
+        status=discord.app_commands.Choice(name="Rejected", value="rejected"),
+    )
+    choice_embed: discord.Embed = choice_inter.followup.send.await_args.kwargs["embed"]
+    choice_text = "\n".join(f.value or "" for f in choice_embed.fields)
+    assert "Rejected Shared" in choice_text
+    assert "Barbarella" not in choice_text

@@ -248,8 +248,8 @@ async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_l
         ("season", 2, None),
     ]
 
-    # /requests me displays season labels
-    me_inter = _make_interaction(user, command_name="requests me")
+    # /me displays season labels
+    me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
     me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
     me_text = me_embed.fields[0].value or ""

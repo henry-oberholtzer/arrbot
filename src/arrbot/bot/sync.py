@@ -17,7 +17,7 @@ from arrbot.permissions import is_admin
 
 
 class SyncCommandsMixin(ArrBotBase):
-    """Slash command handler for ``/request sync movie|tv``."""
+    """Slash command handler for ``/sync movie|tv``."""
 
     async def _resolve_sync_guild(self, interaction: discord.Interaction) -> Any | None:
         guild = getattr(interaction, "guild", None)
