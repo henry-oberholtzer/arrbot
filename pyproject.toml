@@ -1,6 +1,6 @@
 [project]
 name = "arrbot"
-version = "0.3.0"
+version = "0.3.1"
 description = "Discord bot for requesting and managing media on your arr stack."
 readme = "README.md"
 authors = [
