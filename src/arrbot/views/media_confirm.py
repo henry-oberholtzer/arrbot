@@ -11,14 +11,16 @@ import discord
 from arrbot.arr_service import LibraryItem, MediaSearchResult, SeasonSelection
 from arrbot.views.embeds import build_media_preview_embed
 from arrbot.views.helpers import (
+    _build_delete_season_select_options,
     _build_library_season_select_options,
     _build_media_select_options,
     _build_season_select_options,
     _reject_unauthorized,
 )
+from arrbot.views.models import DeleteTarget
 
 
-class _MediaConfirmOptionSelect[ItemT: (MediaSearchResult, LibraryItem)](
+class _MediaConfirmOptionSelect[ItemT: (MediaSearchResult, LibraryItem, DeleteTarget)](
     discord.ui.Select["_MediaConfirmView[ItemT]"]
 ):
     def __init__(
@@ -52,7 +54,7 @@ class _MediaConfirmOptionSelect[ItemT: (MediaSearchResult, LibraryItem)](
         await interaction.response.edit_message(embed=embed, view=view)
 
 
-class _MediaConfirmSeasonSelect[ItemT: (MediaSearchResult, LibraryItem)](
+class _MediaConfirmSeasonSelect[ItemT: (MediaSearchResult, LibraryItem, DeleteTarget)](
     discord.ui.Select["_MediaConfirmView[ItemT]"]
 ):
     def __init__(self, options: list[discord.SelectOption]) -> None:
@@ -86,7 +88,9 @@ class _MediaConfirmSeasonSelect[ItemT: (MediaSearchResult, LibraryItem)](
         await interaction.response.edit_message(embed=embed, view=view)
 
 
-class _MediaConfirmView[ItemT: (MediaSearchResult, LibraryItem)](discord.ui.View):
+class _MediaConfirmView[ItemT: (MediaSearchResult, LibraryItem, DeleteTarget)](
+    discord.ui.View
+):
     """Shared interactive preview view with title/season dropdowns and confirm/cancel buttons."""
 
     def __init__(
@@ -266,16 +270,16 @@ class RequestConfirmView(_MediaConfirmView[MediaSearchResult]):
         self.submit_button = self.confirm_button
 
 
-class DeleteConfirmView(_MediaConfirmView[LibraryItem]):
-    """Interactive preview view for selecting and deleting a library movie or TV season."""
+class DeleteConfirmView(_MediaConfirmView[LibraryItem | DeleteTarget]):
+    """Interactive preview view for deleting downloaded media or cancelling pending requests."""
 
     def __init__(
         self,
         *,
         requester_id: int,
-        items: Sequence[LibraryItem],
+        items: Sequence[LibraryItem | DeleteTarget],
         on_submit: Callable[
-            [discord.Interaction, LibraryItem, SeasonSelection | None],
+            [discord.Interaction, LibraryItem | DeleteTarget, SeasonSelection | None],
             Awaitable[None],
         ],
         placeholder: str = "Select another option...",
@@ -285,9 +289,7 @@ class DeleteConfirmView(_MediaConfirmView[LibraryItem]):
             requester_id=requester_id,
             items=items,
             on_submit=on_submit,
-            season_options_builder=lambda item: _build_library_season_select_options(
-                item, only_with_files=True
-            ),
+            season_options_builder=_build_delete_season_select_options,
             confirm_label="Delete",
             confirm_style=discord.ButtonStyle.danger,
             placeholder=placeholder,

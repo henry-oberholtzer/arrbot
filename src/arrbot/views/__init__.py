@@ -13,10 +13,13 @@ from arrbot.views.media_confirm import (
     MediaSelectView,
     RequestConfirmView,
 )
+from arrbot.views.models import DeleteSeasonOption, DeleteTarget
 from arrbot.views.request_views import IncompleteRequestSelectView
 
 __all__ = [
     "DeleteConfirmView",
+    "DeleteSeasonOption",
+    "DeleteTarget",
     "IncompleteRequestSelectView",
     "MediaSelectView",
     "RequestConfirmView",

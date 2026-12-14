@@ -16,16 +16,26 @@ from arrbot.arr_service import (
 )
 from arrbot.db import MediaReport, ReportStatus
 from arrbot.views.helpers import _truncate, _truncate_description
+from arrbot.views.models import DeleteTarget
 
 
 def build_media_preview_embed(
-    result: MediaSearchResult | LibraryItem,
+    result: MediaSearchResult | LibraryItem | DeleteTarget,
     *,
     season: SeasonSelection | None = None,
 ) -> discord.Embed:
-    """Build an embed displaying a media search/library item and its poster image."""
+    """Build an embed displaying a media search, library, or delete target and its poster."""
     year_suffix = f" ({result.year})" if result.year else ""
-    title = _truncate(f"{result.title}{year_suffix}", 256)
+    season_opt = (
+        result.get_season_option(season) if isinstance(result, DeleteTarget) else None
+    )
+    is_pending_preview = (
+        season_opt.is_pending
+        if season_opt is not None
+        else (result.is_pending if isinstance(result, DeleteTarget) else False)
+    )
+    pending_suffix = " [Pending]" if is_pending_preview else ""
+    title = _truncate(f"{result.title}{year_suffix}{pending_suffix}", 256)
     description = _truncate_description(result.overview)
 
     embed = discord.Embed(
@@ -38,7 +48,22 @@ def build_media_preview_embed(
     if has_poster:
         embed.set_image(url=result.poster_url)
 
-    if isinstance(result, LibraryItem):
+    if isinstance(result, DeleteTarget):
+        footer_parts: list[str] = []
+        if season_opt is not None:
+            part = (
+                f"{season_opt.selection.label} • {season_opt.status_label}"
+                if season_opt.status_label
+                else season_opt.selection.label
+            )
+            footer_parts.append(part)
+        elif result.status_summary:
+            footer_parts.append(result.status_summary)
+        if not has_poster:
+            footer_parts.append("No poster available")
+        if footer_parts:
+            embed.set_footer(text=" • ".join(footer_parts))
+    elif isinstance(result, LibraryItem):
         footer_parts: list[str] = []
         if (
             season is not None

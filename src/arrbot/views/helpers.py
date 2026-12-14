@@ -12,6 +12,7 @@ from arrbot.arr_service import (
     SeasonInfo,
     SeasonSelection,
 )
+from arrbot.views.models import DeleteTarget
 
 _DESCRIPTION_MAX_CHARS = 280
 
@@ -45,24 +46,31 @@ def _truncate_description(
 
 
 def _build_media_select_options(
-    items: Sequence[MediaSearchResult | LibraryItem],
+    items: Sequence[MediaSearchResult | LibraryItem | DeleteTarget],
     *,
     selected_index: int | None = None,
 ) -> list[discord.SelectOption]:
-    """Build up to 25 Discord SelectOption items for search or library results."""
+    """Build up to 25 Discord SelectOption items for search, library, or delete targets."""
     options: list[discord.SelectOption] = []
     for idx, item in enumerate(items[:25]):
         year_suffix = f" ({item.year})" if item.year else ""
-        label = _truncate(f"{item.title}{year_suffix}", 100)
-        if isinstance(item, MediaSearchResult):
+        if isinstance(item, DeleteTarget):
+            pending_tag = " [Pending]" if item.is_pending else ""
+            label = _truncate(f"{item.title}{year_suffix}{pending_tag}", 100)
+            desc: str | None = (
+                _truncate(item.status_summary, 100) if item.status_summary else None
+            )
+        elif isinstance(item, MediaSearchResult):
+            label = _truncate(f"{item.title}{year_suffix}", 100)
             if item.in_library:
-                desc: str | None = _truncate(
+                desc = _truncate(
                     f"In library • {item.overview}" if item.overview else "In library",
                     100,
                 )
             else:
                 desc = _truncate(item.overview, 100) if item.overview else None
         else:
+            label = _truncate(f"{item.title}{year_suffix}", 100)
             state = "Downloaded" if item.has_file else "Monitored"
             desc = _truncate(f"{state} • {item.size_on_disk_gb:.1f} GB", 100)
         options.append(
@@ -198,6 +206,47 @@ def _build_library_season_select_options(
                 value=str(season.season_number),
                 description=_truncate(desc, 100),
                 default=is_default,
+            )
+        )
+    return options, resolved_selected
+
+
+def _build_delete_season_select_options(
+    item: LibraryItem | DeleteTarget,
+    *,
+    selected_season: SeasonSelection | None = None,
+) -> tuple[list[discord.SelectOption], SeasonSelection | None]:
+    """Build up to 25 season SelectOption items for a delete target or library item."""
+    if isinstance(item, LibraryItem):
+        return _build_library_season_select_options(
+            item, only_with_files=True, selected_season=selected_season
+        )
+    if item.media_type != "tv" or not item.season_options:
+        return [], None
+
+    visible = list(item.season_options[:25])
+    resolved_selected = selected_season
+    if resolved_selected is None or all(
+        opt.selection != resolved_selected for opt in visible
+    ):
+        resolved_selected = visible[0].selection
+
+    options: list[discord.SelectOption] = []
+    for opt in visible:
+        pending_tag = " [Pending]" if opt.is_pending else ""
+        value = (
+            "future"
+            if opt.selection.future_seasons
+            else str(opt.selection.season_number)
+        )
+        options.append(
+            discord.SelectOption(
+                label=_truncate(f"{opt.selection.label}{pending_tag}", 100),
+                value=value,
+                description=_truncate(opt.status_label, 100)
+                if opt.status_label
+                else None,
+                default=(opt.selection == resolved_selected),
             )
         )
     return options, resolved_selected

@@ -17,6 +17,8 @@ from arrbot.arr_service import (
 from arrbot.db import MediaReport, ReportStatus
 from arrbot.views import (
     DeleteConfirmView,
+    DeleteSeasonOption,
+    DeleteTarget,
     MediaSelectView,
     RequestConfirmView,
     build_completion_embed,
@@ -484,3 +486,109 @@ async def test_media_select_view_supports_report_season_selection_and_cancel() -
     cancel_inter.delete_original_response.assert_awaited_once()
     await cancel_view.on_timeout()
     cancel_view.message.delete.assert_awaited_once()
+
+
+async def test_delete_confirm_view_with_delete_targets_labels_pending_items_and_seasons() -> (
+    None
+):
+    pending_movie = DeleteTarget(
+        media_type="movie",
+        title="Dune",
+        external_id=438631,
+        year=2021,
+        overview="Desert planet.",
+        poster_url="https://img/dune.jpg",
+        is_pending=True,
+        status_summary="Pending (awaiting approval)",
+    )
+    mixed_tv = DeleteTarget(
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=15,
+        year=2022,
+        overview="Office.",
+        poster_url=None,
+        size_on_disk_gb=18.0,
+        is_pending=False,
+        status_summary="1 completed • 2 pending",
+        season_options=(
+            DeleteSeasonOption(
+                selection=SeasonSelection(future_seasons=True),
+                is_pending=True,
+                status_label="Pending (awaiting approval)",
+                size_gb=0.0,
+            ),
+            DeleteSeasonOption(
+                selection=SeasonSelection(season_number=2),
+                is_pending=True,
+                status_label="Pending (downloading • 2/10 eps)",
+                size_gb=6.0,
+            ),
+            DeleteSeasonOption(
+                selection=SeasonSelection(season_number=1),
+                is_pending=False,
+                status_label="Completed (9/9 eps) • 18.0 GB",
+                size_gb=18.0,
+            ),
+        ),
+    )
+    submitted: list[tuple[DeleteTarget | LibraryItem, SeasonSelection | None]] = []
+
+    async def _on_delete(
+        inter: discord.Interaction,
+        target: LibraryItem | DeleteTarget,
+        season: SeasonSelection | None,
+    ) -> None:
+        submitted.append((target, season))
+
+    view = DeleteConfirmView(
+        requester_id=50,
+        items=[pending_movie, mixed_tv],
+        on_submit=_on_delete,
+    )
+    assert view.select.options[0].label == "Dune (2021) [Pending]"
+    assert view.select.options[0].description == "Pending (awaiting approval)"
+    assert view.select.options[1].label == "Severance (2022)"
+    assert view.select.options[1].description == "1 completed • 2 pending"
+    assert view.season_select is None
+
+    movie_embed = build_media_preview_embed(
+        view.selected_item, season=view.selected_season
+    )
+    assert movie_embed.title == "Dune (2021) [Pending]"
+    assert movie_embed.footer.text == "Pending (awaiting approval)"
+
+    # Switch to mixed TV show -> season dropdown shows [Pending] on future and season 2
+    switch_inter = _make_interaction(50)
+    view.select._values = ["1"]
+    await view.select.callback(switch_inter)
+    assert view.season_select is not None
+    assert [opt.label for opt in view.season_select.options] == [
+        "Future Seasons [Pending]",
+        "Season 2 [Pending]",
+        "Season 1",
+    ]
+    assert view.selected_season == SeasonSelection(future_seasons=True)
+    future_embed = switch_inter.response.edit_message.await_args.kwargs["embed"]
+    assert future_embed.title == "Severance (2022) [Pending]"
+    assert (
+        future_embed.footer.text
+        == "Future Seasons • Pending (awaiting approval) • No poster available"
+    )
+
+    # Switch to completed Season 1 -> [Pending] disappears from embed title
+    s1_inter = _make_interaction(50)
+    view.season_select._values = ["1"]
+    await view.season_select.callback(s1_inter)
+    s1_embed = s1_inter.response.edit_message.await_args.kwargs["embed"]
+    assert s1_embed.title == "Severance (2022)"
+    assert (
+        s1_embed.footer.text
+        == "Season 1 • Completed (9/9 eps) • 18.0 GB • No poster available"
+    )
+
+    # Click Delete
+    del_inter = _make_interaction(50)
+    await view.delete_button.callback(del_inter)
+    assert submitted == [(mixed_tv, SeasonSelection(season_number=1))]
