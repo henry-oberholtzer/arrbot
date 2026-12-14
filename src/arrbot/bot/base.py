@@ -223,10 +223,24 @@ class ArrBotBase(commands.Bot):
         )
 
     async def check_user_quota(
-        self, user: Any, additional_gb: float = 0.0
+        self,
+        user: Any,
+        additional_gb: float = 0.0,
+        *,
+        media_type: str | None = None,
+        external_id: int | None = None,
+        season_mode: str | None = None,
+        season_number: int | None = None,
     ) -> str | None:
         """Return a rejection reason if adding a request would exceed user quotas."""
-        decision = await self.quotas.evaluate_request(user, additional_gb=additional_gb)
+        decision = await self.quotas.evaluate_request(
+            user,
+            additional_gb=additional_gb,
+            media_type=media_type,
+            external_id=external_id,
+            season_mode=season_mode,
+            season_number=season_number,
+        )
         return None if decision.allowed else decision.reason
 
     @staticmethod

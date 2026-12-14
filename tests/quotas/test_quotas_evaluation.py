@@ -404,3 +404,217 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
         await bot.handle_admin_user_requests_command(all_inter, all_time=False)
         all_embed: discord.Embed = all_inter.followup.send.await_args.kwargs["embed"]
         assert all_embed.title == "User Request Totals (All Time)"
+
+
+async def test_weighted_requests_count_and_gb_evaluation_and_season_isolation(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(
+        tmp_path,
+        window_days=7,
+        max_requests=1,
+        max_gb=30.0,
+        weighted_requests=True,
+    )
+    async with Database(cfg.database.path) as db:
+        quotas = QuotaService(config=cfg, db=db)
+        alice = _make_user(201, "alice")
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+
+        # Movie 1 shared between alice and bob (40 GB / 2 = 20 GB, 1 / 2 = 0.5 requests)
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Shared Movie",
+            external_id=10,
+            size_gb=40.0,
+            status=RequestStatus.COMPLETED,
+            created_at=now - timedelta(days=1),
+        )
+        bob_req = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="movie",
+            title="Shared Movie",
+            external_id=10,
+            size_gb=40.0,
+            status=RequestStatus.DOWNLOADING,
+            created_at=now - timedelta(hours=4),
+        )
+
+        # Movie 2 already requested by bob -> incoming weight for alice is 0.5 (0.5 + 0.5 <= 1)
+        await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="movie",
+            title="Bob Movie",
+            external_id=20,
+            size_gb=10.0,
+            status=RequestStatus.COMPLETED,
+            created_at=now - timedelta(hours=3),
+        )
+        d_shared = await quotas.evaluate_request(
+            alice,
+            additional_gb=10.0,
+            media_type="movie",
+            external_id=20,
+            now=now,
+        )
+        assert d_shared.allowed is True
+        assert d_shared.remaining_requests == pytest.approx(0.5)
+        assert d_shared.remaining_gb == pytest.approx(10.0)
+
+        # Solo Movie 3 -> incoming weight is 1.0 (0.5 + 1.0 > 1) -> blocked
+        d_solo = await quotas.evaluate_request(
+            alice,
+            additional_gb=5.0,
+            media_type="movie",
+            external_id=30,
+            now=now,
+        )
+        assert d_solo.allowed is False
+        assert d_solo.violation_type == "max_requests"
+        assert "Request limit reached: 0.5/1" in (d_solo.reason or "")
+        assert "adding 1 would exceed the limit" in (d_solo.reason or "")
+
+        # TV Show Season 1 has bob; requesting Season 2 is a distinct item -> weight 1.0 -> blocked
+        await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="tv",
+            title="Show",
+            external_id=40,
+            size_gb=10.0,
+            status=RequestStatus.COMPLETED,
+            season_mode="season",
+            season_number=1,
+            created_at=now - timedelta(hours=2),
+        )
+        d_s2 = await quotas.evaluate_request(
+            alice,
+            media_type="tv",
+            external_id=40,
+            season_mode="season",
+            season_number=2,
+            now=now,
+        )
+        assert d_s2.allowed is False
+        assert d_s2.violation_type == "max_requests"
+
+        # Requesting Season 1 where bob already exists -> weight 0.5 -> allowed
+        d_s1 = await quotas.evaluate_request(
+            alice,
+            media_type="tv",
+            external_id=40,
+            season_mode="season",
+            season_number=1,
+            now=now,
+        )
+        assert d_s1.allowed is True
+
+        # If bob deletes his Shared Movie request, alice's share rises to 1.0 req and 40.0 GB (>= 30.0 GB)
+        await db.update_request_status(bob_req.id, RequestStatus.DELETED)
+        d_gb = await quotas.evaluate_request(
+            alice,
+            media_type="movie",
+            external_id=20,
+            now=now,
+        )
+        assert d_gb.allowed is False
+        assert d_gb.violation_type == "max_gb"
+        assert "40.0 GB used (limit: 30.0 GB" in (d_gb.reason or "")
+
+
+async def test_weighted_requests_float_rounding_safety_and_disabled_mode(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(
+        tmp_path,
+        window_days=7,
+        max_requests=1,
+        max_gb=None,
+        weighted_requests=True,
+    )
+    async with Database(cfg.database.path) as db:
+        quotas = QuotaService(config=cfg, db=db)
+        alice = _make_user(201, "alice")
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+
+        # Two items each shared with 2 other users (bob, charlie) -> alice has 2/3
+        for ext_id in (1, 2):
+            for uid, name in ((201, "alice"), (202, "bob"), (203, "charlie")):
+                await db.create_request(
+                    user_id=uid,
+                    username=name,
+                    media_type="movie",
+                    title=f"Movie {ext_id}",
+                    external_id=ext_id,
+                    size_gb=15.0,
+                    status=RequestStatus.COMPLETED,
+                    created_at=now - timedelta(hours=1),
+                )
+
+        # Third item also shared with bob & charlie -> 2/3 + 1/3 = 1.0 <= 1 -> allowed
+        for uid, name in ((202, "bob"), (203, "charlie")):
+            await db.create_request(
+                user_id=uid,
+                username=name,
+                media_type="movie",
+                title="Movie 3",
+                external_id=3,
+                size_gb=15.0,
+                status=RequestStatus.COMPLETED,
+                created_at=now - timedelta(hours=1),
+            )
+        d_third = await quotas.evaluate_request(
+            alice, media_type="movie", external_id=3, now=now
+        )
+        assert d_third.allowed is True
+        assert d_third.remaining_requests == pytest.approx(0.33)
+
+        # Add alice's 3rd shared item -> 1.0/1.0 -> 4th shared item (1/3) is blocked
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Movie 3",
+            external_id=3,
+            size_gb=15.0,
+            status=RequestStatus.COMPLETED,
+            created_at=now - timedelta(minutes=30),
+        )
+        for uid, name in ((202, "bob"), (203, "charlie")):
+            await db.create_request(
+                user_id=uid,
+                username=name,
+                media_type="movie",
+                title="Movie 4",
+                external_id=4,
+                size_gb=15.0,
+                status=RequestStatus.COMPLETED,
+                created_at=now - timedelta(minutes=30),
+            )
+        d_fourth = await quotas.evaluate_request(
+            alice, media_type="movie", external_id=4, now=now
+        )
+        assert d_fourth.allowed is False
+        assert d_fourth.violation_type == "max_requests"
+        assert "Request limit reached: 1/1" in (d_fourth.reason or "")
+
+    # With weighted_requests=False on the same DB, alice's 3 requests count as 3/1
+    unweighted_cfg = _make_config(
+        tmp_path,
+        window_days=7,
+        max_requests=1,
+        max_gb=None,
+        weighted_requests=False,
+    )
+    async with Database(unweighted_cfg.database.path) as db:
+        unweighted_quotas = QuotaService(config=unweighted_cfg, db=db)
+        d_unweighted = await unweighted_quotas.evaluate_request(
+            alice, media_type="movie", external_id=4, now=now
+        )
+        assert d_unweighted.allowed is False
+        assert d_unweighted.usage.request_count == 3
+        assert d_unweighted.usage.total_gb == pytest.approx(45.0)

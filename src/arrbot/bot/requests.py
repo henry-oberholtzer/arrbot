@@ -244,7 +244,16 @@ class RequestCommandsMixin(ArrBotBase):
             return
 
         decision = await self.quotas.evaluate_request(
-            interaction.user, additional_gb=result.estimated_size_gb
+            interaction.user,
+            additional_gb=result.estimated_size_gb,
+            media_type=media_type,
+            external_id=result.external_id,
+            season_mode=season.mode if season is not None else None,
+            season_number=(
+                season.season_number
+                if (season is not None and not season.future_seasons)
+                else None
+            ),
         )
         if not decision.allowed:
             await _edit_or_send(

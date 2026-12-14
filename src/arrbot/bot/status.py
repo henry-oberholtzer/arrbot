@@ -16,6 +16,7 @@ from arrbot.bot.messaging import (
 )
 from arrbot.db import MediaRequest, RequestStatus
 from arrbot.permissions import is_admin
+from arrbot.quotas import format_request_count
 
 
 class StatusCommandsMixin(ArrBotBase):
@@ -24,16 +25,17 @@ class StatusCommandsMixin(ArrBotBase):
     def _format_quota_footer(
         self,
         *,
-        request_count: int,
+        request_count: float,
         total_gb: float,
         window_days: int | None,
     ) -> str:
         max_requests = self.config.quotas.effective_max_requests
         max_gb = self.config.quotas.effective_max_gb
+        req_str = format_request_count(request_count)
         req_part = (
-            f"{request_count}/{max_requests} requests"
+            f"{req_str}/{max_requests} requests"
             if max_requests is not None
-            else f"{request_count} requests"
+            else f"{req_str} requests"
         )
         gb_part = (
             f"{total_gb:.1f}/{max_gb:.1f} GB"
@@ -62,9 +64,7 @@ class StatusCommandsMixin(ArrBotBase):
         user_requests = await self.db.list_requests(
             user_id=interaction.user.id, limit=10
         )
-        usage = await self.db.get_user_quota_usage(
-            interaction.user.id, window_days=self.config.quotas.effective_window_days
-        )
+        usage = await self.quotas.get_user_usage(interaction.user.id)
 
         embed = discord.Embed(
             title="Media Status Overview", color=discord.Color.blurple()
@@ -199,7 +199,7 @@ class StatusCommandsMixin(ArrBotBase):
                 f" over {effective_window}d" if effective_window is not None else ""
             )
             usage_value = (
-                f"{summary.usage.request_count} "
+                f"{format_request_count(summary.usage.request_count)} "
                 f"{_pluralize_request(summary.usage.request_count)}, "
                 f"{summary.usage.total_gb:.1f} GB{window_suffix}"
             )
@@ -225,7 +225,7 @@ class StatusCommandsMixin(ArrBotBase):
             else f"Last {effective_window} Days"
         )
         lines = [
-            f"• <@{u.user_id}>: **{u.request_count}** {_pluralize_request(u.request_count)}, **{u.total_gb:.1f} GB**"
+            f"• <@{u.user_id}>: **{format_request_count(u.request_count)}** {_pluralize_request(u.request_count)}, **{u.total_gb:.1f} GB**"
             for u in totals
         ]
         for embed in _build_description_embeds(

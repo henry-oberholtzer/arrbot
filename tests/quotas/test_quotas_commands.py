@@ -282,3 +282,81 @@ async def test_both_limits_disabled_allows_all_and_formats_plain_totals(
         await bot.handle_my_requests_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "Quota: 1 requests • 250.0 GB"
+
+
+async def test_weighted_requests_commands_format_fractional_quotas(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(
+        tmp_path,
+        window_days=7,
+        max_requests=3,
+        max_gb=50.0,
+        weighted_requests=True,
+    )
+    async with Database(cfg.database.path) as db:
+        now = datetime.now(UTC)
+        # Shared movie between alice and bob -> 0.5 requests, 15.0 GB each
+        for uid, name in ((201, "alice"), (202, "bob")):
+            await db.create_request(
+                user_id=uid,
+                username=name,
+                media_type="movie",
+                title="Shared Movie",
+                external_id=10,
+                size_gb=30.0,
+                status=RequestStatus.COMPLETED,
+                created_at=now - timedelta(days=1),
+            )
+        # Solo movie for alice -> +1 request, +10.0 GB -> total 1.5 requests, 25.0 GB
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Solo Movie",
+            external_id=11,
+            size_gb=10.0,
+            status=RequestStatus.DOWNLOADING,
+            created_at=now - timedelta(hours=2),
+        )
+
+        arr = SimpleNamespace(
+            get_status_overview=AsyncMock(
+                return_value=StatusOverview(incomplete=[], completed=[])
+            ),
+            check_duplicate=AsyncMock(
+                return_value=DuplicateCheckResult(library_item=None, queue_item=None)
+            ),
+        )
+        bot = ArrBot(cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        alice = _make_user(201, "alice")
+        admin = _make_user(100, "admin_bob")
+
+        status_inter = _make_interaction(alice)
+        await bot.handle_status_command(status_inter)
+        status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs[
+            "embed"
+        ]
+        assert (
+            status_embed.footer.text == "Your 7d quota: 1.5/3 requests • 25.0/50.0 GB"
+        )
+
+        me_inter = _make_interaction(alice)
+        await bot.handle_my_requests_command(me_inter)
+        me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
+        assert me_embed.footer.text == "7d quota: 1.5/3 requests • 25.0/50.0 GB"
+
+        target_inter = _make_interaction(admin)
+        await bot.handle_admin_user_requests_command(target_inter, target_user=alice)
+        target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs[
+            "embed"
+        ]
+        assert target_embed.fields[0].value == "1.5 requests, 25.0 GB over 7d"
+
+        all_inter = _make_interaction(admin)
+        await bot.handle_admin_user_requests_command(all_inter, all_time=False)
+        all_embed: discord.Embed = all_inter.followup.send.await_args.kwargs["embed"]
+        desc = all_embed.description or ""
+        assert "<@201>: **1.5** requests, **25.0 GB**" in desc
+        assert "<@202>: **0.5** requests, **15.0 GB**" in desc
