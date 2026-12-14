@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import discord
@@ -16,7 +16,13 @@ from arrbot.bot.messaging import (
 )
 from arrbot.db import MediaRequest, RequestStatus
 from arrbot.permissions import is_admin
-from arrbot.quotas import format_request_count
+from arrbot.quotas import RequestItemKey, format_request_count, request_item_key
+
+_UNOWNED_HIDDEN_STATUSES = (
+    RequestStatus.DELETED,
+    RequestStatus.CANCELLED,
+    RequestStatus.PENDING_DELETION,
+)
 
 
 class StatusCommandsMixin(ArrBotBase):
@@ -49,11 +55,30 @@ class StatusCommandsMixin(ArrBotBase):
         )
         return f"{prefix}: {req_part} • {gb_part}"
 
-    def _format_request_lines(self, requests: Sequence[MediaRequest]) -> list[str]:
-        return [
-            f"{idx + 1} — **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** [{r.media_type.upper()}, `{r.status.value}`, {r.size_gb:.1f} GB]"
-            for idx, r in enumerate(requests)
-        ]
+    def _format_request_lines(
+        self,
+        requests: Sequence[MediaRequest],
+        *,
+        other_requesters_by_item: Mapping[RequestItemKey, int] | None = None,
+    ) -> list[str]:
+        lines: list[str] = []
+        for idx, r in enumerate(requests):
+            other_count = (
+                other_requesters_by_item.get(request_item_key(r), 0)
+                if other_requesters_by_item is not None
+                and r.status not in _UNOWNED_HIDDEN_STATUSES
+                else 0
+            )
+            shared_suffix = (
+                f", requested by {other_count} other {'user' if other_count == 1 else 'users'}"
+                if other_count > 0
+                else ""
+            )
+            lines.append(
+                f"{idx + 1} — **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** "
+                f"[{r.media_type.upper()}, `{r.status.value}`, {r.size_gb:.1f} GB{shared_suffix}]"
+            )
+        return lines
 
     async def handle_status_command(self, interaction: discord.Interaction) -> None:
         """Display incomplete downloads, completed media, and caller request/quota status."""
@@ -155,9 +180,12 @@ class StatusCommandsMixin(ArrBotBase):
         summary = await self.quotas.get_user_summary(
             interaction.user.id,
             status=normalized_status,
-            exclude_statuses=(RequestStatus.DELETED,),
+            exclude_statuses=_UNOWNED_HIDDEN_STATUSES,
         )
-        lines = self._format_request_lines(summary.requests)
+        lines = self._format_request_lines(
+            summary.requests,
+            other_requesters_by_item=summary.other_requesters_by_item,
+        )
         footer_text = self._format_quota_footer(
             request_count=summary.usage.request_count,
             total_gb=summary.usage.total_gb,
@@ -203,7 +231,10 @@ class StatusCommandsMixin(ArrBotBase):
                 f"{_pluralize_request(summary.usage.request_count)}, "
                 f"{summary.usage.total_gb:.1f} GB{window_suffix}"
             )
-            lines = self._format_request_lines(summary.requests)
+            lines = self._format_request_lines(
+                summary.requests,
+                other_requesters_by_item=summary.other_requesters_by_item,
+            )
             for embed in _build_requests_embeds(
                 lines,
                 total_count=len(summary.requests),

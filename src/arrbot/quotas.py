@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
 from arrbot.config import AppConfig
 from arrbot.db import Database, MediaRequest, RequestStatus, UserQuotaUsage
 from arrbot.permissions import is_admin
+
+type RequestItemKey = tuple[str, int, str | None, int | None]
+
+
+def request_item_key(req: MediaRequest) -> RequestItemKey:
+    """Return the normalized item key used to group co-requested media."""
+    return (req.media_type, req.external_id, req.season_mode, req.season_number)
 
 
 def format_request_count(value: float) -> str:
@@ -43,6 +50,7 @@ class UserTrackingSummary:
     requests: list[MediaRequest]
     remaining_requests: float | None
     remaining_gb: float | None
+    other_requesters_by_item: dict[RequestItemKey, int] = field(default_factory=dict)
 
 
 class QuotaService:
@@ -200,11 +208,15 @@ class QuotaService:
             limit=limit,
         )
         rem_reqs, rem_gb = self._remaining(usage)
+        other_requesters_by_item = (
+            await self._db.get_other_requesters_counts(user_id) if requests else {}
+        )
         return UserTrackingSummary(
             usage=usage,
             requests=requests,
             remaining_requests=rem_reqs,
             remaining_gb=rem_gb,
+            other_requesters_by_item=other_requesters_by_item,
         )
 
     async def get_all_users_summary(
