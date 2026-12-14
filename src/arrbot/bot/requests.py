@@ -6,7 +6,12 @@ import inspect
 
 import discord
 
-from arrbot.arr_service import DuplicateCheckResult, MediaSearchResult, SeasonSelection
+from arrbot.arr_service import (
+    DuplicateCheckResult,
+    MediaSearchResult,
+    SeasonSelection,
+    is_series_ended,
+)
 from arrbot.bot.base import ArrBotBase
 from arrbot.bot.constants import REQUEST_DISMISS_AFTER_SECONDS
 from arrbot.bot.messaging import _edit_or_send, _send_interaction_message
@@ -223,6 +228,26 @@ class RequestCommandsMixin(ArrBotBase):
             await _edit_or_send(
                 interaction,
                 f"**{display_title}** is already in the library.",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        series_status = (
+            dup.library_item.series_status
+            if dup.library_item is not None and dup.library_item.series_status
+            else result.series_status
+        )
+        if (
+            media_type == "tv"
+            and season is not None
+            and season.future_seasons
+            and is_series_ended(series_status)
+        ):
+            await _edit_or_send(
+                interaction,
+                f"**{result.title}** has ended and is not eligible for future season requests.",
                 embed=None,
                 view=None,
                 delete_after=REQUEST_DISMISS_AFTER_SECONDS,

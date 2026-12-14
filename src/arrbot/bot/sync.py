@@ -7,7 +7,7 @@ from typing import Any
 
 import discord
 
-from arrbot.arr_service import LibraryItem
+from arrbot.arr_service import LibraryItem, is_series_ended
 from arrbot.bot.base import ArrBotBase
 from arrbot.bot.constants import REQUEST_DISMISS_AFTER_SECONDS
 from arrbot.bot.messaging import _send_interaction_message
@@ -175,7 +175,7 @@ class SyncCommandsMixin(ArrBotBase):
             )
             created_counts[status] += 1
 
-        if item.monitor_new_items == "all":
+        if item.monitor_new_items == "all" and not is_series_ended(item.series_status):
             existing_future = await self.db.find_active_requests(
                 media_type="tv",
                 external_id=item.external_id,

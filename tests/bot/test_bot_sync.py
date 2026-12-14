@@ -280,3 +280,47 @@ async def test_request_sync_tv_creates_per_season_and_future_requests(make_bot) 
     assert fields["Scanned"] == "2 item(s)"
     assert fields["Requests Created"] == "6 (2 completed, 2 downloading, 2 pending)"
     assert fields["Unclaimed Tags"] == "+1 added, -0 removed"
+
+
+async def test_sync_tv_does_not_create_future_request_for_ended_series(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(notification_channel_id=8888)
+    admin = _make_user(100, "admin_bob")
+    alice = _make_user(201, "alice")
+
+    guild = SimpleNamespace(
+        id=999,
+        get_member=MagicMock(side_effect=lambda uid: alice if uid == 201 else None),
+        fetch_member=AsyncMock(),
+    )
+    arr.list_tags.return_value = {10: "201"}
+    arr.list_library.return_value = [
+        LibraryItem(
+            media_type="tv",
+            arr_id=60,
+            external_id=444555,
+            title="Ended With MonitorAll",
+            year=2018,
+            size_on_disk_gb=15.0,
+            monitored=True,
+            has_file=True,
+            seasons=(SeasonInfo(1, True, 10, 10, 10, 15.0),),
+            series_status="ended",
+            monitor_new_items="all",
+            tags=(10,),
+        ),
+    ]
+    arr.get_queue.return_value = []
+
+    inter = _make_interaction(admin, channel_id=8888, guild=guild)
+    await bot.handle_request_sync_command(inter, media_type="tv")
+
+    reqs = await db.list_requests(user_id=201)
+    assert [(r.season_mode, r.season_number, r.status) for r in reqs] == [
+        ("season", 1, RequestStatus.COMPLETED)
+    ]
+    fields = {
+        f.name: f.value for f in inter.followup.send.await_args.kwargs["embed"].fields
+    }
+    assert fields["Requests Created"] == "1 (1 completed, 0 downloading, 0 pending)"
