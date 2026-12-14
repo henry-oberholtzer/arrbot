@@ -535,3 +535,143 @@ async def test_weighted_quota_queries_and_item_distinct_users(db: Database) -> N
     bob_after = await db.get_user_quota_usage(20, window_days=7, now=now, weighted=True)
     assert bob_after.request_count == pytest.approx(1.0 + 1.0 / 3.0)
     assert bob_after.total_gb == pytest.approx(30.0 + 6.0)
+
+
+async def test_get_other_requesters_counts_quota_counted_items_and_seasons(
+    db: Database,
+) -> None:
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+
+    # Alice has Movie A (COMPLETED), Movie B (REJECTED), Show S1 (COMPLETED), Show S2 (PENDING)
+    await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="movie",
+        title="Barbarella",
+        external_id=125,
+        size_gb=6.9,
+        status=RequestStatus.COMPLETED,
+        created_at=now,
+    )
+    await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="movie",
+        title="Rejected Movie",
+        external_id=126,
+        size_gb=5.0,
+        status=RequestStatus.REJECTED,
+        created_at=now,
+    )
+    await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="tv",
+        title="Show",
+        external_id=200,
+        size_gb=10.0,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=1,
+        created_at=now,
+    )
+    await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="tv",
+        title="Show",
+        external_id=200,
+        size_gb=10.0,
+        status=RequestStatus.PENDING,
+        season_mode="season",
+        season_number=2,
+        created_at=now,
+    )
+
+    # Bob (COMPLETED) and Charlie (DOWNLOADING) share Barbarella -> 2 other users
+    await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="movie",
+        title="Barbarella",
+        external_id=125,
+        size_gb=6.9,
+        status=RequestStatus.COMPLETED,
+        created_at=now,
+    )
+    await db.create_request(
+        user_id=30,
+        username="charlie",
+        media_type="movie",
+        title="Barbarella",
+        external_id=125,
+        size_gb=6.9,
+        status=RequestStatus.DOWNLOADING,
+        created_at=now,
+    )
+    # Non-quota statuses (PENDING, PENDING_APPROVAL, CANCELLED, DELETED, PENDING_DELETION, REJECTED, FAILED) do not count
+    for idx, st in enumerate(
+        (
+            RequestStatus.PENDING,
+            RequestStatus.PENDING_APPROVAL,
+            RequestStatus.APPROVED,
+            RequestStatus.CANCELLED,
+            RequestStatus.DELETED,
+            RequestStatus.PENDING_DELETION,
+            RequestStatus.REJECTED,
+            RequestStatus.FAILED,
+        ),
+        start=40,
+    ):
+        await db.create_request(
+            user_id=idx,
+            username=f"u{idx}",
+            media_type="movie",
+            title="Barbarella",
+            external_id=125,
+            size_gb=6.9,
+            status=st,
+            created_at=now,
+        )
+
+    # Bob also has quota-counted Rejected Movie (1 other user) and Show S1 (1 other user), not Show S2
+    await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="movie",
+        title="Rejected Movie",
+        external_id=126,
+        size_gb=5.0,
+        status=RequestStatus.COMPLETED,
+        created_at=now,
+    )
+    await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="tv",
+        title="Show",
+        external_id=200,
+        size_gb=10.0,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=1,
+        created_at=now,
+    )
+    # Unrelated movie for Bob only -> must not be returned for Alice
+    await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="movie",
+        title="Bob Only",
+        external_id=999,
+        size_gb=4.0,
+        status=RequestStatus.COMPLETED,
+        created_at=now,
+    )
+
+    counts = await db.get_other_requesters_counts(10)
+    assert counts == {
+        ("movie", 125, None, None): 2,
+        ("movie", 126, None, None): 1,
+        ("tv", 200, "season", 1): 1,
+    }

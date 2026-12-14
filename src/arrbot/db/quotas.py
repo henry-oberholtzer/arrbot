@@ -294,3 +294,51 @@ class QuotaQueriesMixin(DatabaseBase):
             )
             for row in rows
         ]
+
+    async def get_other_requesters_counts(
+        self,
+        user_id: int,
+    ) -> dict[tuple[str, int, str | None, int | None], int]:
+        """Return counts of distinct other users with quota-counted requests per item."""
+        excluded_placeholders = ", ".join("?" for _ in NON_QUOTA_STATUSES)
+        excluded_values = [s.value for s in NON_QUOTA_STATUSES]
+        conn = self._require_conn()
+        async with conn.execute(
+            f"""
+            SELECT
+                mr.media_type,
+                mr.external_id,
+                mr.season_mode,
+                mr.season_number,
+                COUNT(DISTINCT mr.user_id) AS other_users
+            FROM media_requests AS mr
+            WHERE mr.user_id != ?
+              AND mr.status NOT IN ({excluded_placeholders})
+              AND EXISTS (
+                  SELECT 1
+                  FROM media_requests AS target
+                  WHERE target.user_id = ?
+                    AND target.media_type = mr.media_type
+                    AND target.external_id = mr.external_id
+                    AND COALESCE(target.season_mode, '') = COALESCE(mr.season_mode, '')
+                    AND COALESCE(target.season_number, -1) = COALESCE(mr.season_number, -1)
+              )
+            GROUP BY
+                mr.media_type,
+                mr.external_id,
+                COALESCE(mr.season_mode, ''),
+                COALESCE(mr.season_number, -1)
+            """,
+            [user_id, *excluded_values, user_id],
+        ) as cursor:
+            rows = await cursor.fetchall()
+
+        return {
+            (
+                str(row["media_type"]),
+                int(row["external_id"]),
+                row["season_mode"],
+                row["season_number"],
+            ): int(row["other_users"])
+            for row in rows
+        }
