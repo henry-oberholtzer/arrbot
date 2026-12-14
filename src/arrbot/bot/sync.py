@@ -211,6 +211,31 @@ class SyncCommandsMixin(ArrBotBase):
 
         return skipped
 
+    async def _cleanup_stale_pending_future_requests(
+        self, item: LibraryItem, *, cancelled_by: int
+    ) -> int:
+        """Hard-delete pending future-season requests for ended TV series."""
+        if not is_series_ended(item.series_status):
+            return 0
+        stale = await self.db.find_active_requests(
+            media_type="tv",
+            external_id=item.external_id,
+            statuses=(
+                RequestStatus.PENDING,
+                RequestStatus.PENDING_APPROVAL,
+                RequestStatus.APPROVED,
+            ),
+            season_mode="future",
+        )
+        deleted = 0
+        for req in stale:
+            await self._cancel_pending_approvals_for_request(
+                req.id, cancelled_by=cancelled_by
+            )
+            if await self.db.delete_request(req.id):
+                deleted += 1
+        return deleted
+
     async def handle_request_sync_command(
         self, interaction: discord.Interaction, *, media_type: str
     ) -> None:
@@ -249,8 +274,13 @@ class SyncCommandsMixin(ArrBotBase):
         skipped_existing = 0
         unclaimed_added = 0
         unclaimed_removed = 0
+        deleted_stale = 0
 
         for item in library_items:
+            if media_type == "tv":
+                deleted_stale += await self._cleanup_stale_pending_future_requests(
+                    item, cancelled_by=interaction.user.id
+                )
             item_labels = [tags_by_id[tid] for tid in item.tags if tid in tags_by_id]
             has_unclaimed = any(lbl == "unclaimed" for lbl in item_labels)
             matched_members: dict[int, str] = {}
@@ -317,13 +347,20 @@ class SyncCommandsMixin(ArrBotBase):
             value=f"+{unclaimed_added} added, -{unclaimed_removed} removed",
             inline=True,
         )
+        if media_type == "tv":
+            embed.add_field(
+                name="Stale Future Requests Deleted",
+                value=str(deleted_stale),
+                inline=True,
+            )
         self._log.info(
-            "Library sync completed service=%s scanned=%d created=%d skipped=%d unclaimed_added=%d unclaimed_removed=%d",
+            "Library sync completed service=%s scanned=%d created=%d skipped=%d unclaimed_added=%d unclaimed_removed=%d deleted_stale=%d",
             service_name.lower(),
             len(library_items),
             total_created,
             skipped_existing,
             unclaimed_added,
             unclaimed_removed,
+            deleted_stale,
         )
         await _send_interaction_message(interaction, embed=embed, ephemeral=True)
