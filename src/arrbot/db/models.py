@@ -131,7 +131,7 @@ class UserQuotaUsage:
     """Aggregated request count and GB total for a user."""
 
     user_id: int
-    request_count: int
+    request_count: float
     total_gb: float
     window_days: int | None
 

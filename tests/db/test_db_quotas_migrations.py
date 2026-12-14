@@ -398,3 +398,140 @@ async def test_has_deleted_request_since_last_request_and_deleted_at_tracking(
         retained_migrated = next(r for r in all_bob if r.title == "Legacy Retained")
         assert retained_migrated.status == RequestStatus.DELETED
         assert retained_migrated.deleted_at == datetime(2026, 12, 1, 13, 0, tzinfo=UTC)
+
+
+async def test_weighted_quota_queries_and_item_distinct_users(db: Database) -> None:
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+
+    # Shared movie across 2 counted users (alice out-of-window, bob in-window) + 1 pending (excluded)
+    await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="movie",
+        title="Shared Film",
+        external_id=100,
+        size_gb=30.0,
+        status=RequestStatus.COMPLETED,
+        created_at=now - timedelta(days=10),
+    )
+    await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="movie",
+        title="Shared Film",
+        external_id=100,
+        size_gb=30.0,
+        status=RequestStatus.DOWNLOADING,
+        created_at=now - timedelta(days=1),
+    )
+    await db.create_request(
+        user_id=30,
+        username="charlie",
+        media_type="movie",
+        title="Shared Film",
+        external_id=100,
+        size_gb=30.0,
+        status=RequestStatus.PENDING_APPROVAL,
+        created_at=now - timedelta(hours=1),
+    )
+
+    # Solo movie for alice in window
+    await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="movie",
+        title="Solo Film",
+        external_id=101,
+        size_gb=12.0,
+        status=RequestStatus.COMPLETED,
+        created_at=now - timedelta(days=2),
+    )
+
+    # TV seasons are distinct items: alice+bob+charlie on S1 (1/3), bob only on S2 (1)
+    for uid, name in ((10, "alice"), (20, "bob"), (30, "charlie")):
+        await db.create_request(
+            user_id=uid,
+            username=name,
+            media_type="tv",
+            title="Show",
+            external_id=200,
+            size_gb=18.0,
+            status=RequestStatus.COMPLETED,
+            season_mode="season",
+            season_number=1,
+            created_at=now - timedelta(days=2),
+        )
+    bob_s2 = await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="tv",
+        title="Show",
+        external_id=200,
+        size_gb=24.0,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=2,
+        created_at=now - timedelta(days=1),
+    )
+
+    assert (
+        await db.get_item_distinct_user_count(media_type="movie", external_id=100) == 2
+    )
+    assert (
+        await db.get_item_distinct_user_count(
+            media_type="movie", external_id=100, exclude_user_id=20
+        )
+        == 1
+    )
+    assert (
+        await db.get_item_distinct_user_count(
+            media_type="tv", external_id=200, season_mode="season", season_number=1
+        )
+        == 3
+    )
+    assert (
+        await db.get_item_distinct_user_count(
+            media_type="tv", external_id=200, season_mode="season", season_number=2
+        )
+        == 1
+    )
+
+    # Windowed weighted usage: alice gets Solo (1) + Show S1 (1/3); Shared Film is outside 7d
+    # Bob gets Shared Film (1/2, even though alice's request is outside 7d) + Show S1 (1/3) + Show S2 (1)
+    alice_w = await db.get_user_quota_usage(10, window_days=7, now=now, weighted=True)
+    assert alice_w.request_count == pytest.approx(1.0 + 1.0 / 3.0)
+    assert alice_w.total_gb == pytest.approx(12.0 + 6.0)
+
+    bob_w = await db.get_user_quota_usage(20, window_days=7, now=now, weighted=True)
+    assert bob_w.request_count == pytest.approx(0.5 + 1.0 / 3.0 + 1.0)
+    assert bob_w.total_gb == pytest.approx(15.0 + 6.0 + 24.0)
+
+    # All-time weighted includes alice's Shared Film at 0.5
+    all_w = await db.get_all_user_request_counts(
+        window_days=None, now=now, weighted=True
+    )
+    by_user = {u.user_id: u for u in all_w}
+    assert by_user[10].request_count == pytest.approx(0.5 + 1.0 + 1.0 / 3.0)
+    assert by_user[10].total_gb == pytest.approx(15.0 + 12.0 + 6.0)
+    assert by_user[20].request_count == pytest.approx(0.5 + 1.0 / 3.0 + 1.0)
+    assert by_user[30].request_count == pytest.approx(1.0 / 3.0)
+    assert by_user[30].total_gb == pytest.approx(6.0)
+
+    # Unweighted ignores sharing
+    bob_unweighted = await db.get_user_quota_usage(
+        20, window_days=7, now=now, weighted=False
+    )
+    assert bob_unweighted.request_count == 3
+    assert isinstance(bob_unweighted.request_count, int)
+    assert bob_unweighted.total_gb == pytest.approx(72.0)
+
+    # Deleting bob's S2 request does not affect S1; deleting alice's Shared Film raises bob's share to 1.0
+    await db.update_request_status(bob_s2.id, RequestStatus.DELETED)
+    alice_shared = next(
+        r for r in await db.list_requests(user_id=10) if r.title == "Shared Film"
+    )
+    await db.update_request_status(alice_shared.id, RequestStatus.DELETED)
+
+    bob_after = await db.get_user_quota_usage(20, window_days=7, now=now, weighted=True)
+    assert bob_after.request_count == pytest.approx(1.0 + 1.0 / 3.0)
+    assert bob_after.total_gb == pytest.approx(30.0 + 6.0)

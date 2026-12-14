@@ -112,6 +112,7 @@ class QuotasConfig:
     window_days: int = 7
     max_gb: float | None = None
     max_requests: int | None = None
+    weighted_requests: bool = False
 
     @property
     def effective_window_days(self) -> int | None:
@@ -361,10 +362,13 @@ def _parse_quotas(table: dict[str, Any]) -> QuotasConfig:
             table["max_requests"], "quotas.max_requests"
         )
 
+    weighted_requests = _optional_bool(table, "quotas", "weighted_requests", False)
+
     return QuotasConfig(
         window_days=window_days,
         max_gb=max_gb,
         max_requests=max_requests,
+        weighted_requests=weighted_requests,
     )
 
 

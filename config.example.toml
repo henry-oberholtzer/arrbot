@@ -37,6 +37,8 @@ require_for_deletions = true
 window_days = 7
 max_gb = 100.0
 max_requests = 10
+# When true, weight each request's count and GB quota by 1 / distinct_user_requests for that item
+weighted_requests = false
 
 [database]
 # Optional: defaults to arrbot.db alongside the configuration file
