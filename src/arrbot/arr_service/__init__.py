@@ -16,6 +16,7 @@ from arrbot.arr_service.models import (
     format_deletion_notification,
     format_season_label,
     is_deletable_library_item,
+    is_series_ended,
 )
 from arrbot.arr_service.normalizers import (
     build_external_media_url,
@@ -46,5 +47,6 @@ __all__ = [
     "format_season_label",
     "is_deletable_library_item",
     "is_http_url",
+    "is_series_ended",
     "parse_arr_url",
 ]

@@ -471,7 +471,7 @@ class DeleteCommandsMixin(ArrBotBase):
                         await self.arr.unmonitor_series_season(req.arr_id, season_sel)
 
             await self.db.update_request_status(req.id, RequestStatus.CANCELLED)
-            await self._cancel_pending_approvals_for_request(  # type: ignore[attr-defined]
+            await self._cancel_pending_approvals_for_request(
                 req.id, cancelled_by=interaction.user.id
             )
             log_media_request(

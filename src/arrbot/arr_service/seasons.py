@@ -7,10 +7,12 @@ from typing import Any
 
 from arrbot.arr_service.library import LibraryMixin
 from arrbot.arr_service.models import (
+    ArrServiceError,
     DuplicateMediaError,
     LibraryItem,
     MediaSearchResult,
     SeasonSelection,
+    is_series_ended,
 )
 from arrbot.arr_service.normalizers import (
     _extract_external_id,
@@ -74,6 +76,20 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
             raise ValueError(
                 f"Lookup payload missing valid external ID for {normalized}."
             )
+
+        if normalized == "tv" and season is not None and season.future_seasons:
+            raw_status = (
+                item.series_status
+                if isinstance(item, MediaSearchResult)
+                and item.series_status is not None
+                else payload.get("status")
+            )
+            if is_series_ended(raw_status if isinstance(raw_status, str) else None):
+                raise ArrServiceError(
+                    "sonarr",
+                    "add_series",
+                    f"'{payload.get('title', external_id)}' has ended and is not eligible for future season requests.",
+                )
 
         if not skip_duplicate_check:
             dup = await self.check_duplicate(normalized, external_id, season=season)
@@ -186,6 +202,14 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
         if arr_id <= 0:
             raise ValueError("arr_id must be positive.")
         series_data = await self._fetch_raw_item("tv", arr_id)
+        if season.future_seasons:
+            raw_status = series_data.get("status")
+            if is_series_ended(raw_status if isinstance(raw_status, str) else None):
+                raise ArrServiceError(
+                    "sonarr",
+                    "update_series",
+                    f"'{series_data.get('title', arr_id)}' has ended and is not eligible for future season requests.",
+                )
         series_data["monitored"] = True
         if requester_id is not None:
             tag_id = await self._ensure_tag("tv", str(requester_id))

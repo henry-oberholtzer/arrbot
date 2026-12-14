@@ -9,6 +9,7 @@ import pytest
 
 from arrbot.arr_service import (
     ArrService,
+    ArrServiceError,
     SeasonInfo,
     SeasonSelection,
     format_season_label,
@@ -222,6 +223,36 @@ async def test_request_and_unmonitor_existing_series_seasons() -> None:
 
     await service.search_existing("tv", 42, season_number=2)
     assert sonarr.command.execute.await_count == 2
+
+
+async def test_future_seasons_rejected_for_ended_sonarr_series() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    sonarr.series.get.return_value = {
+        "id": 42,
+        "tvdbId": 371980,
+        "title": "Completed Show",
+        "status": "ended",
+        "monitored": True,
+        "monitorNewItems": "all",
+        "seasons": [{"seasonNumber": 1, "monitored": True}],
+    }
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+
+    with pytest.raises(ArrServiceError, match="has ended"):
+        await service.add_media(
+            "tv",
+            {"tvdbId": 371980, "title": "Completed Show", "status": "ended"},
+            skip_duplicate_check=True,
+            season=SeasonSelection(future_seasons=True),
+        )
+    sonarr.series.add.assert_not_awaited()
+
+    with pytest.raises(ArrServiceError, match="has ended"):
+        await service.request_series_season(
+            42, SeasonSelection(future_seasons=True), requester_id=201
+        )
+    sonarr.series.update.assert_not_awaited()
 
 
 async def test_radarr_requester_tagging_on_add_and_multi_user_tag_merge() -> None:

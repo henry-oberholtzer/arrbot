@@ -15,8 +15,12 @@ def _make_config(
     window_days: int = 7,
     max_requests: int | None = 3,
     max_gb: float | None = 50.0,
+    weighted_requests: bool = False,
 ):
-    quotas: dict = {"window_days": window_days}
+    quotas: dict = {
+        "window_days": window_days,
+        "weighted_requests": weighted_requests,
+    }
     if max_requests is not None:
         quotas["max_requests"] = max_requests
     if max_gb is not None:

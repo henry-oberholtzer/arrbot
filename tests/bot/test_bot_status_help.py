@@ -104,10 +104,10 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
     assert "- `/report tv <name> <issue>`" in content
     assert "downloaded media requires admin approval" in content
     assert "- `/status`" in content
-    assert "- `/requests me [status]`" in content
+    assert "- `/me [status]`" in content
     assert "- `/help`" in content
-    assert "/requests users" not in content
-    assert "/request sync" not in content
+    assert "/users" not in content
+    assert "/sync" not in content
     assert "/resolve" not in content
 
 
@@ -132,14 +132,16 @@ async def test_help_command_shows_admin_commands_for_admin_user_and_role(
 
         assert "### Admin Commands" in content
         admin_section = content.split("### Admin Commands", maxsplit=1)[1]
-        assert "- `/requests users [user] [all_time]`" in admin_section
-        assert "- `/request sync movie`" in admin_section
-        assert "- `/request sync tv`" in admin_section
+        assert "- `/users [user] [all_time]`" in admin_section
+        assert "- `/sync movie`" in admin_section
+        assert "- `/sync tv`" in admin_section
         assert "- `/resolve <report_id> [note]`" in admin_section
         assert "requires admin approval" not in content
 
 
-async def test_requests_me_excludes_deleted_requests(make_bot) -> None:
+async def test_requests_me_excludes_deleted_cancelled_and_pending_deletion_but_shows_rejected(
+    make_bot,
+) -> None:
     bot, _, db, _ = await make_bot()
     user = _make_user(201, "alice")
 
@@ -152,6 +154,28 @@ async def test_requests_me_excludes_deleted_requests(make_bot) -> None:
         size_gb=12.0,
         status=RequestStatus.COMPLETED,
     )
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Rejected Movie",
+        external_id=27206,
+        size_gb=8.0,
+        status=RequestStatus.REJECTED,
+    )
+    for title, ext_id, st in (
+        ("Cancelled Movie", 900, RequestStatus.CANCELLED),
+        ("Pending Deletion Movie", 901, RequestStatus.PENDING_DELETION),
+    ):
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title=title,
+            external_id=ext_id,
+            size_gb=5.0,
+            status=st,
+        )
     for idx in range(16):
         await db.create_request(
             user_id=201,
@@ -163,14 +187,18 @@ async def test_requests_me_excludes_deleted_requests(make_bot) -> None:
             status=RequestStatus.DELETED,
         )
 
-    me_inter = _make_interaction(user, command_name="requests me")
+    me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
     embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
-    assert embed.fields[0].name == "Tracked Requests (1)"
-    assert "Kept Movie" in (embed.fields[0].value or "")
-    assert "Deleted Movie" not in (embed.fields[0].value or "")
+    assert embed.fields[0].name == "Tracked Requests (2)"
+    field_text = embed.fields[0].value or ""
+    assert "Kept Movie" in field_text
+    assert "Rejected Movie" in field_text
+    assert "Cancelled Movie" not in field_text
+    assert "Pending Deletion Movie" not in field_text
+    assert "Deleted Movie" not in field_text
 
-    deleted_filter_inter = _make_interaction(user, command_name="requests me")
+    deleted_filter_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(deleted_filter_inter, status="deleted")
     filtered_embed: discord.Embed = (
         deleted_filter_inter.followup.send.await_args.kwargs["embed"]
@@ -194,10 +222,10 @@ async def test_requests_me_shows_all_requests_and_chunks_for_discord_limits(
             title=f"Requested Movie Number {idx:02d} With Long Title",
             external_id=2000 + idx,
             size_gb=10.0,
-            status=RequestStatus.COMPLETED if idx < 20 else RequestStatus.CANCELLED,
+            status=RequestStatus.COMPLETED if idx < 20 else RequestStatus.REJECTED,
         )
 
-    me_inter = _make_interaction(user, command_name="requests me")
+    me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
 
     sent_embeds = [
@@ -231,7 +259,7 @@ async def test_requests_me_paginates_across_multiple_embeds_when_very_large(
             status=RequestStatus.COMPLETED,
         )
 
-    me_inter = _make_interaction(user, command_name="requests me")
+    me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
 
     sent_embeds = [
@@ -275,7 +303,7 @@ async def test_requests_users_target_chunks_fields_and_paginates_within_discord_
             season_mode="future",
         )
 
-    inter = _make_interaction(admin, command_name="requests users")
+    inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(inter, target_user=target)
 
     sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
@@ -307,7 +335,7 @@ async def test_requests_users_target_chunks_fields_and_paginates_within_discord_
             status=RequestStatus.COMPLETED,
         )
 
-    large_inter = _make_interaction(admin, command_name="requests users")
+    large_inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(large_inter, target_user=target)
 
     large_embeds = [
@@ -337,14 +365,14 @@ async def test_requests_users_target_handles_empty_history_and_long_username(
     long_target = _make_user(299, "x" * 300)
 
     # Empty all-users totals produces clean empty-state message
-    empty_all_inter = _make_interaction(admin, command_name="requests users")
+    empty_all_inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(empty_all_inter)
     empty_all_embed: discord.Embed = empty_all_inter.followup.send.await_args.kwargs[
         "embed"
     ]
     assert empty_all_embed.description == "No counted user requests in this window."
 
-    inter = _make_interaction(admin, command_name="requests users")
+    inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(inter, target_user=long_target)
 
     sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
@@ -364,7 +392,7 @@ async def test_requests_users_target_handles_empty_history_and_long_username(
         size_gb=1.0,
         status=RequestStatus.COMPLETED,
     )
-    long_title_inter = _make_interaction(admin, command_name="requests users")
+    long_title_inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(
         long_title_inter, target_user=long_target
     )
@@ -394,7 +422,7 @@ async def test_requests_users_all_users_paginates_past_25_and_description_limit(
             status=RequestStatus.COMPLETED,
         )
 
-    inter = _make_interaction(admin, command_name="requests users")
+    inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(inter, all_time=True)
 
     sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
@@ -410,3 +438,158 @@ async def test_requests_users_all_users_paginates_past_25_and_description_limit(
     for idx in range(120):
         uid = 10_000_000_000_000_000 + idx
         assert f"<@{uid}>" in combined
+
+
+async def test_requests_me_and_users_show_other_quota_counted_requesters(
+    make_bot,
+) -> None:
+    # Works regardless of weighted_requests (default False)
+    bot, _, db, _ = await make_bot(weighted_requests=False)
+    alice = _make_user(201, "alice")
+    admin = _make_user(100, "admin_bob")
+
+    # Barbarella: alice (COMPLETED) + 2 other quota-counted users (bob COMPLETED, charlie DOWNLOADING)
+    # + 1 other PENDING (excluded from count)
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Barbarella",
+        external_id=125,
+        size_gb=6.9,
+        status=RequestStatus.COMPLETED,
+    )
+    await db.create_request(
+        user_id=202,
+        username="bob",
+        media_type="movie",
+        title="Barbarella",
+        external_id=125,
+        size_gb=6.9,
+        status=RequestStatus.COMPLETED,
+    )
+    await db.create_request(
+        user_id=203,
+        username="charlie",
+        media_type="movie",
+        title="Barbarella",
+        external_id=125,
+        size_gb=6.9,
+        status=RequestStatus.DOWNLOADING,
+    )
+    await db.create_request(
+        user_id=204,
+        username="dave",
+        media_type="movie",
+        title="Barbarella",
+        external_id=125,
+        size_gb=6.9,
+        status=RequestStatus.PENDING,
+    )
+
+    # Rejected Movie: alice (REJECTED) + 1 other quota-counted user (bob COMPLETED) -> shows 1 other user
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Rejected Shared",
+        external_id=126,
+        size_gb=4.0,
+        status=RequestStatus.REJECTED,
+    )
+    await db.create_request(
+        user_id=202,
+        username="bob",
+        media_type="movie",
+        title="Rejected Shared",
+        external_id=126,
+        size_gb=4.0,
+        status=RequestStatus.COMPLETED,
+    )
+
+    # Solo Show S1 for alice; bob only requested S2 -> 0 other users for alice's S1
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        size_gb=10.0,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=1,
+    )
+    await db.create_request(
+        user_id=202,
+        username="bob",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        size_gb=10.0,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=2,
+    )
+
+    # Cancelled request for alice (also shared with bob): hidden in /me, shown without suffix in /users
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Cancelled Shared",
+        external_id=127,
+        size_gb=3.0,
+        status=RequestStatus.CANCELLED,
+    )
+    await db.create_request(
+        user_id=202,
+        username="bob",
+        media_type="movie",
+        title="Cancelled Shared",
+        external_id=127,
+        size_gb=3.0,
+        status=RequestStatus.COMPLETED,
+    )
+
+    me_inter = _make_interaction(alice, command_name="me")
+    await bot.handle_my_requests_command(me_inter)
+    me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
+    me_text = "\n".join(f.value or "" for f in me_embed.fields)
+    assert (
+        "**Barbarella** [MOVIE, `completed`, 6.9 GB, requested by 2 other users]"
+        in me_text
+    )
+    assert (
+        "**Rejected Shared** [MOVIE, `rejected`, 4.0 GB, requested by 1 other user]"
+        in me_text
+    )
+    assert "**Severance (Season 1)** [TV, `completed`, 10.0 GB]" in me_text
+    assert "Cancelled Shared" not in me_text
+
+    admin_inter = _make_interaction(admin, command_name="users")
+    await bot.handle_admin_user_requests_command(admin_inter, target_user=alice)
+    admin_embed: discord.Embed = admin_inter.followup.send.await_args.kwargs["embed"]
+    admin_text = "\n".join(f.value or "" for f in admin_embed.fields[1:])
+    assert (
+        "**Barbarella** [MOVIE, `completed`, 6.9 GB, requested by 2 other users]"
+        in admin_text
+    )
+    assert (
+        "**Rejected Shared** [MOVIE, `rejected`, 4.0 GB, requested by 1 other user]"
+        in admin_text
+    )
+    assert "**Severance (Season 1)** [TV, `completed`, 10.0 GB]" in admin_text
+    assert "**Cancelled Shared** [MOVIE, `cancelled`, 3.0 GB]" in admin_text
+
+    # Invoking the /me app command directly with a Choice filters by that status
+    me_cmd = bot.tree.get_command("me")
+    assert me_cmd is not None
+    choice_inter = _make_interaction(alice, command_name="me")
+    await me_cmd.callback(
+        choice_inter,  # type: ignore[arg-type]
+        status=discord.app_commands.Choice(name="Rejected", value="rejected"),
+    )
+    choice_embed: discord.Embed = choice_inter.followup.send.await_args.kwargs["embed"]
+    choice_text = "\n".join(f.value or "" for f in choice_embed.fields)
+    assert "Rejected Shared" in choice_text
+    assert "Barbarella" not in choice_text
