@@ -23,6 +23,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "poethepoet>=0.49.0",
+    "pyrefly>=1.5.3",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
@@ -59,4 +60,8 @@ lint = { cmd = "ruff check .", help = "Run ruff linter checks" }
 lint-fix = { cmd = "ruff check --fix .", help = "Run ruff linter and apply safe fixes" }
 format = { cmd = "ruff format .", help = "Format code with ruff" }
 format-check = { cmd = "ruff format --check .", help = "Check code formatting without modifying files" }
-check = { sequence = ["lint", "format-check", "test"], help = "Run lint, format check, and tests" }
+type = { cmd = "pyrefly check", help = "Type check the code" }
+check = { sequence = ["type", "lint", "format-check", "test"], help = "Run lint, format check, and tests" }
+
+[tool.pyrefly]
+project-includes = ["src/"]

@@ -39,3 +39,6 @@ jobs:
 
       - name: Run tests
         run: uv run poe test
+
+      - name: Run typing
+        run: uv run pyrefly check
