@@ -53,6 +53,12 @@ class RequestsMixin(DatabaseBase):
         )
         resolved_status = RequestStatus(status)
         timestamp = _format_dt(_utc_now(created_at))
+        deleted_at = (
+            timestamp
+            if resolved_status
+            in (RequestStatus.DELETED, RequestStatus.PENDING_DELETION)
+            else None
+        )
 
         cursor = await conn.execute(
             """
@@ -60,9 +66,9 @@ class RequestsMixin(DatabaseBase):
                 user_id, username, media_type, title, external_id,
                 arr_id, size_gb, status, created_at, updated_at, poster_url,
                 season_number, season_mode, first_episode_notified,
-                baseline_season_number, tracked_season_number
+                baseline_season_number, tracked_season_number, deleted_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
             """,
             (
                 user_id,
@@ -80,6 +86,7 @@ class RequestsMixin(DatabaseBase):
                 resolved_mode,
                 1 if first_episode_notified else 0,
                 baseline_season_number,
+                deleted_at,
             ),
         )
         await conn.commit()
@@ -224,9 +231,16 @@ class RequestsMixin(DatabaseBase):
             season_mode=season_mode,
             season_number=season_number,
         )
+        updates = ["status = ?", "updated_at = ?"]
+        params: list[Any] = [resolved_status.value, timestamp]
+        if resolved_status in (RequestStatus.DELETED, RequestStatus.PENDING_DELETION):
+            updates.append("deleted_at = COALESCE(deleted_at, ?)")
+            params.append(timestamp)
+        elif resolved_status == RequestStatus.RETAINED:
+            updates.append("deleted_at = NULL")
         cursor = await conn.execute(
-            f"UPDATE media_requests SET status = ?, updated_at = ? WHERE {where_sql}",
-            [resolved_status.value, timestamp, *where_params],
+            f"UPDATE media_requests SET {', '.join(updates)} WHERE {where_sql}",
+            [*params, *where_params],
         )
         await conn.commit()
         return cursor.rowcount
@@ -257,7 +271,7 @@ class RequestsMixin(DatabaseBase):
         cursor = await conn.execute(
             f"""
             UPDATE media_requests
-            SET status = ?, updated_at = ?
+            SET status = ?, updated_at = ?, deleted_at = COALESCE(deleted_at, ?)
             WHERE media_type = ?
               AND external_id = ?
               AND status IN ({placeholders})
@@ -268,6 +282,7 @@ class RequestsMixin(DatabaseBase):
             """,
             [
                 RequestStatus.DELETED.value,
+                timestamp,
                 timestamp,
                 normalized_type,
                 external_id,
@@ -342,6 +357,11 @@ class RequestsMixin(DatabaseBase):
 
         updates = ["status = ?", "updated_at = ?"]
         params: list[Any] = [resolved_status.value, timestamp]
+        if resolved_status in (RequestStatus.DELETED, RequestStatus.PENDING_DELETION):
+            updates.append("deleted_at = COALESCE(deleted_at, ?)")
+            params.append(timestamp)
+        elif resolved_status == RequestStatus.RETAINED:
+            updates.append("deleted_at = NULL")
         if arr_id is not None:
             updates.append("arr_id = ?")
             params.append(arr_id)

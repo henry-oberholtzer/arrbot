@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS media_requests (
     season_mode TEXT,
     first_episode_notified INTEGER NOT NULL DEFAULT 0,
     baseline_season_number INTEGER,
-    tracked_season_number INTEGER
+    tracked_season_number INTEGER,
+    deleted_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_requests_user_created
@@ -169,6 +170,7 @@ def _row_to_request(row: aiosqlite.Row) -> MediaRequest:
         first_episode_notified=bool(row["first_episode_notified"]),
         baseline_season_number=row["baseline_season_number"],
         tracked_season_number=row["tracked_season_number"],
+        deleted_at=_parse_dt(row["deleted_at"]) if row["deleted_at"] else None,
     )
 
 
@@ -245,6 +247,7 @@ async def ensure_schema(conn: aiosqlite.Connection) -> None:
             ("first_episode_notified", "INTEGER NOT NULL DEFAULT 0"),
             ("baseline_season_number", "INTEGER"),
             ("tracked_season_number", "INTEGER"),
+            ("deleted_at", "TEXT"),
         ),
     )
     await ensure_columns(

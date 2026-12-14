@@ -6,8 +6,14 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from arrbot.db.base import DatabaseBase
-from arrbot.db.models import NON_QUOTA_STATUSES, MediaRequest, UserQuotaUsage
-from arrbot.db.schema import _format_dt, _row_to_request, _utc_now
+from arrbot.db.models import (
+    ACTIVE_REQUEST_STATUSES,
+    NON_QUOTA_STATUSES,
+    MediaRequest,
+    RequestStatus,
+    UserQuotaUsage,
+)
+from arrbot.db.schema import _format_dt, _parse_dt, _row_to_request, _utc_now
 
 
 class QuotaQueriesMixin(DatabaseBase):
@@ -106,6 +112,50 @@ class QuotaQueriesMixin(DatabaseBase):
         ) as cursor:
             row = await cursor.fetchone()
         return _row_to_request(row) if row is not None else None
+
+    async def has_deleted_request_since_last_request(self, user_id: int) -> bool:
+        """Return True if the user deleted a request after their latest active request."""
+        conn = self._require_conn()
+        active_placeholders = ", ".join("?" for _ in ACTIVE_REQUEST_STATUSES)
+        async with conn.execute(
+            f"""
+            SELECT created_at
+            FROM media_requests
+            WHERE user_id = ?
+              AND status IN ({active_placeholders})
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            [user_id, *(s.value for s in ACTIVE_REQUEST_STATUSES)],
+        ) as cursor:
+            last_req_row = await cursor.fetchone()
+
+        if last_req_row is None:
+            return True
+
+        deleted_statuses = (
+            RequestStatus.DELETED.value,
+            RequestStatus.PENDING_DELETION.value,
+        )
+        async with conn.execute(
+            """
+            SELECT COALESCE(deleted_at, updated_at) AS deleted_ts
+            FROM media_requests
+            WHERE user_id = ?
+              AND status IN (?, ?)
+            ORDER BY deleted_ts DESC, id DESC
+            LIMIT 1
+            """,
+            (user_id, *deleted_statuses),
+        ) as cursor:
+            last_del_row = await cursor.fetchone()
+
+        if last_del_row is None:
+            return False
+
+        return _parse_dt(last_del_row["deleted_ts"]) > _parse_dt(
+            last_req_row["created_at"]
+        )
 
     async def get_all_user_request_counts(
         self,

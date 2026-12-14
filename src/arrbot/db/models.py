@@ -101,6 +101,7 @@ class MediaRequest:
     first_episode_notified: bool = False
     baseline_season_number: int | None = None
     tracked_season_number: int | None = None
+    deleted_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
