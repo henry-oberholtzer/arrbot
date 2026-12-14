@@ -15,6 +15,7 @@ from arrbot.arr_service import (
 )
 from arrbot.config import AppConfig
 from arrbot.db import (
+    DELETABLE_REQUEST_STATUSES,
     ApprovalActionType,
     ApprovalStatus,
     Database,
@@ -446,14 +447,55 @@ class ApprovalWorkflow:
             )
 
         # ApprovalActionType.DELETE
+        season_label = format_season_label(approval.season_mode, approval.season_number)
+        display_title = (
+            f"{approval.title} ({season_label})" if season_label else approval.title
+        )
         arr_id = approval.arr_id
         if arr_id is None:
             existing = await self.arr.find_in_library(
                 approval.media_type, approval.external_id
             )
             if existing is None:
-                return False, f"**{approval.title}** was not found in the library."
+                return False, f"**{display_title}** was not found in the library."
             arr_id = existing.arr_id
+
+        is_season_delete = (
+            approval.media_type == "tv"
+            and approval.season_mode == "season"
+            and approval.season_number is not None
+        )
+        if is_season_delete:
+            assert approval.season_number is not None
+            try:
+                series_deleted = await self.arr.delete_series_season(
+                    arr_id, approval.season_number
+                )
+            except ArrServiceError as exc:
+                return False, f"Failed to delete from {exc.service}: {exc}"
+
+            if approval.request_id is not None:
+                await self.db.update_request_status(
+                    approval.request_id, RequestStatus.DELETED
+                )
+            if series_deleted:
+                await self.db.update_active_requests_status(
+                    media_type=approval.media_type,
+                    external_id=approval.external_id,
+                    status=RequestStatus.DELETED,
+                    from_statuses=DELETABLE_REQUEST_STATUSES,
+                )
+                return (
+                    True,
+                    f"Deleted **{display_title}** and removed **{approval.title}** from Sonarr.",
+                )
+
+            await self.db.mark_season_requests_deleted(
+                media_type=approval.media_type,
+                external_id=approval.external_id,
+                season_number=approval.season_number,
+            )
+            return True, f"Deleted **{display_title}** from Sonarr."
 
         try:
             await self.arr.delete_media(approval.media_type, arr_id, delete_files=True)
@@ -468,16 +510,10 @@ class ApprovalWorkflow:
             media_type=approval.media_type,
             external_id=approval.external_id,
             status=RequestStatus.DELETED,
-            from_statuses=(
-                RequestStatus.APPROVED,
-                RequestStatus.PENDING,
-                RequestStatus.DOWNLOADING,
-                RequestStatus.COMPLETED,
-                RequestStatus.PENDING_DELETION,
-            ),
+            from_statuses=DELETABLE_REQUEST_STATUSES,
         )
         service_name = "Radarr" if approval.media_type == "movie" else "Sonarr"
-        return True, f"Deleted **{approval.title}** from {service_name}."
+        return True, f"Deleted **{display_title}** from {service_name}."
 
     async def _notify_requester(self, approval: PendingApproval, message: str) -> None:
         """Notify the requester of the approval outcome via DM, falling back to channel."""
@@ -540,11 +576,15 @@ class ApprovalWorkflow:
             request_id=resolved.request_id,
         )
 
+        season_label = format_season_label(resolved.season_mode, resolved.season_number)
+        display_title = (
+            f"{resolved.title} ({season_label})" if season_label else resolved.title
+        )
         if decision == ApprovalStatus.APPROVED:
             succeeded, outcome_note = await self._execute_approved_action(resolved)
             action_word = "approved" if succeeded else "approved, but execution failed"
             user_message = (
-                f"Your {resolved.action_type.value} for **{resolved.title}** was "
+                f"Your {resolved.action_type.value} for **{display_title}** was "
                 f"{action_word} by {interaction.user}: {outcome_note}"
             )
         else:
@@ -559,7 +599,7 @@ class ApprovalWorkflow:
                     )
             outcome_note = f"Denied by {interaction.user}."
             user_message = (
-                f"Your {resolved.action_type.value} for **{resolved.title}** was "
+                f"Your {resolved.action_type.value} for **{display_title}** was "
                 f"denied by {interaction.user}."
             )
 

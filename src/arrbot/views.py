@@ -146,8 +146,77 @@ def _build_season_select_options(
     return options, resolved_selected
 
 
-def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
-    """Build an embed displaying a media search result and its poster image."""
+def _build_library_season_select_options(
+    item: LibraryItem,
+    *,
+    only_with_files: bool,
+    selected_season: SeasonSelection | None = None,
+) -> tuple[list[discord.SelectOption], SeasonSelection | None]:
+    """Build up to 25 season SelectOption items for a library TV series."""
+    if item.media_type != "tv":
+        return [], None
+
+    candidates = item.deletable_seasons if only_with_files else item.seasons
+    if not candidates:
+        return [], None
+
+    visible_seasons = list(
+        reversed(sorted(candidates, key=lambda s: s.season_number)[-25:])
+    )
+    if selected_season is not None:
+        resolved_selected: SeasonSelection | None = selected_season
+    elif not only_with_files:
+        with_files = next((s for s in visible_seasons if s.has_any_file), None)
+        chosen_season = with_files or visible_seasons[0]
+        resolved_selected = SeasonSelection(season_number=chosen_season.season_number)
+    else:
+        resolved_selected = SeasonSelection(
+            season_number=visible_seasons[0].season_number
+        )
+
+    options: list[discord.SelectOption] = []
+    for season in visible_seasons:
+        sel = SeasonSelection(season_number=season.season_number)
+        if season.is_completed:
+            desc = (
+                f"Completed ({season.episode_file_count}/{season.total_episode_count} eps) "
+                f"• {season.size_on_disk_gb:.1f} GB"
+            )
+        elif season.has_any_file:
+            total_str = (
+                str(season.total_episode_count) if season.total_episode_count else "?"
+            )
+            desc = (
+                f"In progress ({season.episode_file_count}/{total_str} eps) "
+                f"• {season.size_on_disk_gb:.1f} GB"
+            )
+        else:
+            total_str = (
+                str(season.total_episode_count) if season.total_episode_count else "?"
+            )
+            desc = f"Pending (0/{total_str} eps)"
+        is_default = (
+            resolved_selected is not None
+            and not resolved_selected.future_seasons
+            and resolved_selected.season_number == season.season_number
+        )
+        options.append(
+            discord.SelectOption(
+                label=_truncate(sel.label, 100),
+                value=str(season.season_number),
+                description=_truncate(desc, 100),
+                default=is_default,
+            )
+        )
+    return options, resolved_selected
+
+
+def build_media_preview_embed(
+    result: MediaSearchResult | LibraryItem,
+    *,
+    season: SeasonSelection | None = None,
+) -> discord.Embed:
+    """Build an embed displaying a media search/library item and its poster image."""
     year_suffix = f" ({result.year})" if result.year else ""
     title = _truncate(f"{result.title}{year_suffix}", 256)
     description = _truncate_description(result.overview)
@@ -158,9 +227,32 @@ def build_media_preview_embed(result: MediaSearchResult) -> discord.Embed:
         color=discord.Color.blurple(),
     )
 
-    if is_http_url(result.poster_url):
+    has_poster = is_http_url(result.poster_url)
+    if has_poster:
         embed.set_image(url=result.poster_url)
-    else:
+
+    if isinstance(result, LibraryItem):
+        footer_parts: list[str] = []
+        if (
+            season is not None
+            and not season.future_seasons
+            and season.season_number is not None
+        ):
+            s_info = result.get_season(season.season_number)
+            if s_info is not None:
+                footer_parts.append(
+                    f"{season.label} • {s_info.episode_file_count}/{s_info.total_episode_count} episodes • {s_info.size_on_disk_gb:.1f} GB"
+                )
+            else:
+                footer_parts.append(
+                    f"{season.label} • On disk: {result.size_on_disk_gb:.1f} GB"
+                )
+        else:
+            footer_parts.append(f"On disk: {result.size_on_disk_gb:.1f} GB")
+        if not has_poster:
+            footer_parts.append("No poster available")
+        embed.set_footer(text=" • ".join(footer_parts))
+    elif not has_poster:
         embed.set_footer(text="No poster available")
     return embed
 
@@ -232,6 +324,9 @@ def build_report_embed(
         value=_truncate(f"[{report.media_type.upper()}] {report.title}", 1024),
         inline=True,
     )
+    season_label = format_season_label(report.season_mode, report.season_number)
+    if season_label is not None:
+        embed.add_field(name="Season", value=season_label, inline=True)
     embed.add_field(
         name="Reported By",
         value=_truncate(f"{report.reporter_name} (<@{report.reporter_id}>)", 1024),
@@ -249,34 +344,12 @@ def build_report_embed(
     return embed
 
 
-class _MediaOptionSelect(discord.ui.Select["MediaSelectView"]):
+class _MediaConfirmOptionSelect[ItemT: (MediaSearchResult, LibraryItem)](
+    discord.ui.Select["_MediaConfirmView[ItemT]"]
+):
     def __init__(
         self,
-        items: Sequence[MediaSearchResult | LibraryItem],
-        placeholder: str,
-    ) -> None:
-        super().__init__(
-            placeholder=placeholder,
-            min_values=1,
-            max_values=1,
-            options=_build_media_select_options(items),
-        )
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        view = self.view
-        assert view is not None
-        if await _reject_unauthorized(interaction, view.requester_id):
-            return
-        selected = view.items[int(self.values[0])]
-        view.disable_all()
-        view.stop()
-        await view.on_select(interaction, selected)
-
-
-class _RequestOptionSelect(discord.ui.Select["RequestConfirmView"]):
-    def __init__(
-        self,
-        items: Sequence[MediaSearchResult],
+        items: Sequence[ItemT],
         placeholder: str,
         *,
         selected_index: int = 0,
@@ -299,11 +372,15 @@ class _RequestOptionSelect(discord.ui.Select["RequestConfirmView"]):
         if await _reject_unauthorized(interaction, view.requester_id):
             return
         view.select_index(int(self.values[0]))
-        embed = build_media_preview_embed(view.selected_item)
+        embed = build_media_preview_embed(
+            view.selected_item, season=view.selected_season
+        )
         await interaction.response.edit_message(embed=embed, view=view)
 
 
-class _SeasonSelect(discord.ui.Select["RequestConfirmView"]):
+class _MediaConfirmSeasonSelect[ItemT: (MediaSearchResult, LibraryItem)](
+    discord.ui.Select["_MediaConfirmView[ItemT]"]
+):
     def __init__(self, options: list[discord.SelectOption]) -> None:
         super().__init__(
             placeholder="Select a season...",
@@ -329,22 +406,29 @@ class _SeasonSelect(discord.ui.Select["RequestConfirmView"]):
             else SeasonSelection(season_number=int(chosen))
         )
         view.select_season(selection)
-        embed = build_media_preview_embed(view.selected_item)
+        embed = build_media_preview_embed(
+            view.selected_item, season=view.selected_season
+        )
         await interaction.response.edit_message(embed=embed, view=view)
 
 
-class RequestConfirmView(discord.ui.View):
-    """Interactive preview view with poster switching and a Submit confirmation button."""
+class _MediaConfirmView[ItemT: (MediaSearchResult, LibraryItem)](discord.ui.View):
+    """Shared interactive preview view with title/season dropdowns and confirm/cancel buttons."""
 
     def __init__(
         self,
         *,
         requester_id: int,
-        items: Sequence[MediaSearchResult],
+        items: Sequence[ItemT],
         on_submit: Callable[
-            [discord.Interaction, MediaSearchResult, SeasonSelection | None],
+            [discord.Interaction, ItemT, SeasonSelection | None],
             Awaitable[None],
         ],
+        season_options_builder: Callable[
+            [ItemT], tuple[list[discord.SelectOption], SeasonSelection | None]
+        ],
+        confirm_label: str,
+        confirm_style: discord.ButtonStyle,
         placeholder: str = "Select another option...",
         timeout: float = 120.0,
     ) -> None:
@@ -352,26 +436,44 @@ class RequestConfirmView(discord.ui.View):
             raise ValueError("items must not be empty.")
         super().__init__(timeout=timeout)
         self.requester_id = requester_id
-        self.items = list(items[:25])
+        self.items: list[ItemT] = list(items[:25])
         self.selected_index = 0
         self.on_submit = on_submit
+        self._season_options_builder = season_options_builder
         self.message: Any | None = None
-        self.select = _RequestOptionSelect(
+
+        self.select: _MediaConfirmOptionSelect[ItemT] = _MediaConfirmOptionSelect(
             self.items, placeholder, selected_index=self.selected_index
         )
         self.add_item(self.select)
-        self.season_select: _SeasonSelect | None = None
+
+        self.confirm_button: discord.ui.Button[Any] = discord.ui.Button(
+            label=confirm_label,
+            style=confirm_style,
+            row=2,
+        )
+        self.confirm_button.callback = self._on_confirm_clicked
+        self.cancel_button: discord.ui.Button[Any] = discord.ui.Button(
+            label="Cancel",
+            style=discord.ButtonStyle.secondary,
+            row=2,
+        )
+        self.cancel_button.callback = self._on_cancel_clicked
+        self.add_item(self.confirm_button)
+        self.add_item(self.cancel_button)
+
+        self.season_select: _MediaConfirmSeasonSelect[ItemT] | None = None
         self.selected_season: SeasonSelection | None = None
         self._refresh_season_select()
 
     @property
-    def selected_item(self) -> MediaSearchResult:
-        """Return the currently previewed search result."""
+    def selected_item(self) -> ItemT:
+        """Return the currently previewed media item."""
         return self.items[self.selected_index]
 
     def _place_buttons(self, row: int) -> None:
-        """Move Submit and Cancel buttons to the requested view row cleanly."""
-        for btn in (self.submit_button, self.cancel_button):
+        """Move action and Cancel buttons to the requested view row cleanly."""
+        for btn in (self.confirm_button, self.cancel_button):
             if btn.row == row:
                 continue
             self.remove_item(btn)
@@ -384,17 +486,17 @@ class RequestConfirmView(discord.ui.View):
             self.remove_item(self.season_select)
             self.season_select = None
 
-        options, resolved_season = _build_season_select_options(self.selected_item)
+        options, resolved_season = self._season_options_builder(self.selected_item)
         self.selected_season = resolved_season
         if options:
-            self.season_select = _SeasonSelect(options)
-            self.add_item(self.season_select)
             self._place_buttons(2)
+            self.season_select = _MediaConfirmSeasonSelect(options)
+            self.add_item(self.season_select)
         else:
             self._place_buttons(1)
 
-    def select_index(self, index: int) -> MediaSearchResult:
-        """Update the selected search result index and refresh season choices."""
+    def select_index(self, index: int) -> ItemT:
+        """Update the selected item index and refresh season choices."""
         if index < 0 or index >= len(self.items):
             raise IndexError(f"Selection index {index} out of range.")
         self.selected_index = index
@@ -419,12 +521,7 @@ class RequestConfirmView(discord.ui.View):
             if isinstance(child, (discord.ui.Select, discord.ui.Button)):
                 child.disabled = True
 
-    @discord.ui.button(label="Submit", style=discord.ButtonStyle.success, row=2)
-    async def submit_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button[RequestConfirmView],
-    ) -> None:
+    async def _on_confirm_clicked(self, interaction: discord.Interaction) -> None:
         if await _reject_unauthorized(interaction, self.requester_id):
             return
         self.disable_all()
@@ -449,12 +546,7 @@ class RequestConfirmView(discord.ui.View):
             except discord.DiscordException:
                 pass
 
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=2)
-    async def cancel_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button[RequestConfirmView],
-    ) -> None:
+    async def _on_cancel_clicked(self, interaction: discord.Interaction) -> None:
         if await _reject_unauthorized(interaction, self.requester_id):
             return
         self.disable_all()
@@ -462,7 +554,7 @@ class RequestConfirmView(discord.ui.View):
         await self._dismiss_message(interaction)
 
     async def on_timeout(self) -> None:
-        """Disable controls and remove timed-out ephemeral search prompts."""
+        """Disable controls and remove timed-out ephemeral prompts."""
         self.disable_all()
         delete_fn = getattr(self.message, "delete", None)
         if inspect.iscoroutinefunction(delete_fn):
@@ -472,79 +564,92 @@ class RequestConfirmView(discord.ui.View):
                 pass
 
 
-class MediaSelectView(discord.ui.View):
-    """Select menu view for picking a search or library result."""
+class RequestConfirmView(_MediaConfirmView[MediaSearchResult]):
+    """Interactive preview view with poster switching, season picker, and Submit button."""
 
     def __init__(
         self,
         *,
         requester_id: int,
-        items: Sequence[MediaSearchResult | LibraryItem],
-        on_select: Callable[
-            [discord.Interaction, MediaSearchResult | LibraryItem], Awaitable[None]
+        items: Sequence[MediaSearchResult],
+        on_submit: Callable[
+            [discord.Interaction, MediaSearchResult, SeasonSelection | None],
+            Awaitable[None],
         ],
-        placeholder: str = "Select a title...",
+        placeholder: str = "Select another option...",
         timeout: float = 120.0,
     ) -> None:
-        super().__init__(timeout=timeout)
-        self.requester_id = requester_id
-        self.items = list(items[:25])
-        self.on_select = on_select
-        self.select = _MediaOptionSelect(self.items, placeholder)
-        self.add_item(self.select)
+        super().__init__(
+            requester_id=requester_id,
+            items=items,
+            on_submit=on_submit,
+            season_options_builder=_build_season_select_options,
+            confirm_label="Submit",
+            confirm_style=discord.ButtonStyle.success,
+            placeholder=placeholder,
+            timeout=timeout,
+        )
+        self.submit_button = self.confirm_button
 
-    def disable_all(self) -> None:
-        for child in self.children:
-            if isinstance(child, (discord.ui.Select, discord.ui.Button)):
-                child.disabled = True
 
-
-class ConfirmDeleteView(discord.ui.View):
-    """Confirmation buttons before deleting a movie or TV series."""
+class DeleteConfirmView(_MediaConfirmView[LibraryItem]):
+    """Interactive preview view for selecting and deleting a library movie or TV season."""
 
     def __init__(
         self,
         *,
         requester_id: int,
-        item: LibraryItem,
-        on_confirm: Callable[[discord.Interaction, LibraryItem], Awaitable[None]],
-        timeout: float = 60.0,
+        items: Sequence[LibraryItem],
+        on_submit: Callable[
+            [discord.Interaction, LibraryItem, SeasonSelection | None],
+            Awaitable[None],
+        ],
+        placeholder: str = "Select another option...",
+        timeout: float = 120.0,
     ) -> None:
-        super().__init__(timeout=timeout)
-        self.requester_id = requester_id
-        self.item = item
-        self.on_confirm = on_confirm
-
-    def _disable_all(self) -> None:
-        for child in self.children:
-            if isinstance(child, discord.ui.Button):
-                child.disabled = True
-
-    @discord.ui.button(label="Confirm Delete", style=discord.ButtonStyle.danger)
-    async def confirm_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button[ConfirmDeleteView],
-    ) -> None:
-        if await _reject_unauthorized(interaction, self.requester_id):
-            return
-        self._disable_all()
-        self.stop()
-        await self.on_confirm(interaction, self.item)
-
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
-    async def cancel_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button[ConfirmDeleteView],
-    ) -> None:
-        if await _reject_unauthorized(interaction, self.requester_id):
-            return
-        self._disable_all()
-        self.stop()
-        await interaction.response.edit_message(
-            content="Deletion cancelled.", view=self
+        super().__init__(
+            requester_id=requester_id,
+            items=items,
+            on_submit=on_submit,
+            season_options_builder=lambda item: _build_library_season_select_options(
+                item, only_with_files=True
+            ),
+            confirm_label="Delete",
+            confirm_style=discord.ButtonStyle.danger,
+            placeholder=placeholder,
+            timeout=timeout,
         )
+        self.delete_button = self.confirm_button
+
+
+class MediaSelectView(_MediaConfirmView[LibraryItem]):
+    """Interactive preview view for picking a library item (and TV season) to report."""
+
+    def __init__(
+        self,
+        *,
+        requester_id: int,
+        items: Sequence[LibraryItem],
+        on_select: Callable[
+            [discord.Interaction, LibraryItem, SeasonSelection | None],
+            Awaitable[None],
+        ],
+        placeholder: str = "Select another option...",
+        timeout: float = 120.0,
+    ) -> None:
+        super().__init__(
+            requester_id=requester_id,
+            items=items,
+            on_submit=on_select,
+            season_options_builder=lambda item: _build_library_season_select_options(
+                item, only_with_files=False
+            ),
+            confirm_label="Submit",
+            confirm_style=discord.ButtonStyle.success,
+            placeholder=placeholder,
+            timeout=timeout,
+        )
+        self.submit_button = self.confirm_button
 
 
 class _IncompleteRequestSelect(discord.ui.Select["IncompleteRequestSelectView"]):

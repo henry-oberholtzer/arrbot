@@ -1051,12 +1051,20 @@ async def test_delete_series_season_keeps_series_when_other_seasons_remain() -> 
             {
                 "seasonNumber": 1,
                 "monitored": True,
-                "statistics": {"episodeCount": 9, "episodeFileCount": 9, "totalEpisodeCount": 9},
+                "statistics": {
+                    "episodeCount": 9,
+                    "episodeFileCount": 9,
+                    "totalEpisodeCount": 9,
+                },
             },
             {
                 "seasonNumber": 2,
                 "monitored": True,
-                "statistics": {"episodeCount": 4, "episodeFileCount": 2, "totalEpisodeCount": 10},
+                "statistics": {
+                    "episodeCount": 4,
+                    "episodeFileCount": 2,
+                    "totalEpisodeCount": 10,
+                },
             },
         ],
     }
@@ -1124,12 +1132,20 @@ async def test_delete_series_season_deletes_series_when_no_seasons_remain() -> N
             {
                 "seasonNumber": 1,
                 "monitored": True,
-                "statistics": {"episodeCount": 6, "episodeFileCount": 6, "totalEpisodeCount": 6},
+                "statistics": {
+                    "episodeCount": 6,
+                    "episodeFileCount": 6,
+                    "totalEpisodeCount": 6,
+                },
             },
             {
                 "seasonNumber": 0,
                 "monitored": False,
-                "statistics": {"episodeCount": 2, "episodeFileCount": 0, "totalEpisodeCount": 2},
+                "statistics": {
+                    "episodeCount": 2,
+                    "episodeFileCount": 0,
+                    "totalEpisodeCount": 2,
+                },
             },
         ],
     }

@@ -111,6 +111,7 @@ def _make_mock_arr() -> SimpleNamespace:
         search_existing=AsyncMock(),
         find_in_library=AsyncMock(return_value=None),
         delete_media=AsyncMock(),
+        delete_series_season=AsyncMock(return_value=False),
         close=AsyncMock(),
     )
 
@@ -1057,5 +1058,93 @@ async def test_approve_tv_season_request_on_existing_and_new_series(
         assert arr.add_media.await_args.kwargs["season"] == SeasonSelection(
             future_seasons=True
         )
+    finally:
+        await db.close()
+
+
+async def test_approve_tv_season_delete_partial_and_full_series(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    db = Database(cfg.database.path)
+    await db.initialize()
+    try:
+        arr = _make_mock_arr()
+        requester = _make_user(201, "alice")
+        bot = SimpleNamespace(
+            add_view=MagicMock(),
+            get_user=MagicMock(return_value=requester),
+            fetch_user=AsyncMock(return_value=requester),
+            get_channel=MagicMock(return_value=None),
+        )
+        workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        req_s1 = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.COMPLETED,
+            season_mode="season",
+            season_number=1,
+        )
+        req_s2 = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.PENDING_DELETION,
+            season_mode="season",
+            season_number=2,
+        )
+        # Partial delete (Season 2 only -> series stays in Sonarr)
+        arr.delete_series_season.return_value = False
+        app_s2 = await db.create_approval(
+            action_type=ApprovalActionType.DELETE,
+            requester_id=201,
+            requester_name="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            request_id=req_s2.id,
+            season_mode="season",
+            season_number=2,
+        )
+        view_s2 = ApprovalView(approval_id=app_s2.id, workflow=workflow)
+        await view_s2.approve_button.callback(
+            _make_interaction(_make_user(100, "admin"))
+        )
+
+        arr.delete_series_season.assert_awaited_once_with(15, 2)
+        arr.delete_media.assert_not_awaited()
+        assert (await db.get_request(req_s2.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+        assert (await db.get_request(req_s1.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
+        assert "Severance (Season 2)" in requester.send.await_args.args[0]
+
+        # Full series delete when deleting final season (Season 1)
+        arr.delete_series_season.reset_mock()
+        arr.delete_series_season.return_value = True
+        app_s1 = await db.create_approval(
+            action_type=ApprovalActionType.DELETE,
+            requester_id=201,
+            requester_name="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            request_id=req_s1.id,
+            season_mode="season",
+            season_number=1,
+        )
+        view_s1 = ApprovalView(approval_id=app_s1.id, workflow=workflow)
+        await view_s1.approve_button.callback(
+            _make_interaction(_make_user(100, "admin"))
+        )
+        arr.delete_series_season.assert_awaited_once_with(15, 1)
+        assert (await db.get_request(req_s1.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+        assert "removed **Severance** from Sonarr" in requester.send.await_args.args[0]
     finally:
         await db.close()
