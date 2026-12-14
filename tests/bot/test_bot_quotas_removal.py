@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
-
-import pytest
+from datetime import UTC, datetime, timedelta
 
 from arrbot.arr_service import (
     LibraryItem,
@@ -18,7 +15,6 @@ from arrbot.db import (
     RequestStatus,
 )
 from arrbot.views import (
-    ConfirmRemoveOldestView,
     IncompleteRequestSelectView,
 )
 
@@ -92,11 +88,14 @@ async def test_remove_incomplete_command_cancels_queue_db_and_approval(
     assert updated_app.status == ApprovalStatus.CANCELLED
 
 
-async def test_max_requests_prompts_remove_oldest_and_cancel_keeps_state(
+async def test_max_requests_blocks_without_prompt_until_user_deletes(
     make_bot,
 ) -> None:
-    bot, arr, db, _ = await make_bot(max_requests=1, max_gb=50.0)
-    oldest = await db.create_request(
+    bot, arr, db, _ = await make_bot(
+        max_requests=1, max_gb=-1, require_for_deletions=False
+    )
+    now = datetime.now(UTC)
+    existing = await db.create_request(
         user_id=201,
         username="alice",
         media_type="movie",
@@ -105,6 +104,18 @@ async def test_max_requests_prompts_remove_oldest_and_cancel_keeps_state(
         arr_id=50,
         size_gb=10.0,
         status=RequestStatus.COMPLETED,
+        created_at=now - timedelta(days=1),
+    )
+    # Incomplete request cancelled via /request remove does NOT satisfy deletion requirement
+    pending = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Pending Flick",
+        external_id=11,
+        size_gb=5.0,
+        status=RequestStatus.PENDING_APPROVAL,
+        created_at=now - timedelta(hours=2),
     )
     new_item = MediaSearchResult(
         media_type="movie",
@@ -117,6 +128,16 @@ async def test_max_requests_prompts_remove_oldest_and_cancel_keeps_state(
         in_library=False,
         arr_id=None,
         raw={"tmdbId": 27205, "title": "Inception"},
+    )
+    arr.add_media.return_value = LibraryItem(
+        media_type="movie",
+        arr_id=77,
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
     )
 
     user = _make_user(201, "alice")
@@ -125,96 +146,58 @@ async def test_max_requests_prompts_remove_oldest_and_cancel_keeps_state(
 
     edit_kwargs = inter.response.edit_message.await_args.kwargs
     assert "Request limit reached: 1/1" in edit_kwargs["content"]
-    assert "Old Flick" in edit_kwargs["content"]
-    view = edit_kwargs["view"]
-    assert isinstance(view, ConfirmRemoveOldestView)
-
-    # Unauthorized user cannot confirm removal
-    stranger_inter = _make_interaction(_make_user(999, "stranger"))
-    await view.confirm_button.callback(stranger_inter)
-    assert "Only the user" in stranger_inter.response.send_message.await_args.args[0]
-
-    # Cancel keeps oldest intact and does not submit new item
-    cancel_inter = _make_interaction(user)
-    await view.cancel_button.callback(cancel_inter)
-    assert (
-        "left unchanged"
-        in cancel_inter.response.edit_message.await_args.kwargs["content"]
-    )
-    arr.delete_media.assert_not_awaited()
+    assert "delete a request before submitting" in edit_kwargs["content"]
+    assert edit_kwargs["view"] is None
     arr.add_media.assert_not_awaited()
-    assert (await db.get_request(oldest.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
 
-
-async def test_max_requests_confirm_immediate_removal_auto_submits(make_bot) -> None:
-    bot, arr, db, _ = await make_bot(
-        max_requests=1, max_gb=50.0, require_for_deletions=False
+    # Cancelling incomplete request via /request remove still leaves user blocked
+    await bot._on_incomplete_request_selected(_make_interaction(user), pending)
+    inter_after_cancel = _make_interaction(user)
+    await bot._on_request_selected(
+        inter_after_cancel, media_type="movie", result=new_item
     )
-    oldest = await db.create_request(
-        user_id=201,
-        username="alice",
-        media_type="movie",
-        title="Old Flick",
-        external_id=10,
-        arr_id=50,
-        size_gb=10.0,
-        status=RequestStatus.COMPLETED,
+    assert (
+        "Request limit reached"
+        in inter_after_cancel.response.edit_message.await_args.kwargs["content"]
     )
-    new_item = MediaSearchResult(
-        media_type="movie",
-        external_id=27205,
-        title="Inception",
-        year=2010,
-        overview="Dreams.",
-        poster_url=None,
-        estimated_size_gb=12.0,
-        in_library=False,
-        arr_id=None,
-        raw={"tmdbId": 27205, "title": "Inception"},
+    arr.add_media.assert_not_awaited()
+
+    # Deleting the completed item via /delete allows the new request to proceed
+    await bot._on_delete_confirmed(
+        _make_interaction(user),
+        LibraryItem(
+            media_type="movie",
+            arr_id=50,
+            external_id=10,
+            title="Old Flick",
+            year=2020,
+            size_on_disk_gb=10.0,
+            monitored=True,
+            has_file=True,
+        ),
     )
-    arr.add_media.return_value = LibraryItem(
-        media_type="movie",
-        arr_id=77,
-        external_id=27205,
-        title="Inception",
-        year=2010,
-        size_on_disk_gb=0.0,
-        monitored=True,
-        has_file=False,
-    )
+    assert (await db.get_request(existing.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
 
-    user = _make_user(201, "alice")
-    inter = _make_interaction(user)
-    await bot._on_request_selected(inter, media_type="movie", result=new_item)
-    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs[
-        "view"
-    ]
-
-    confirm_inter = _make_interaction(user)
-    await view.confirm_button.callback(confirm_inter)
-
-    arr.delete_media.assert_awaited_once_with("movie", 50, delete_files=True)
+    inter_ok = _make_interaction(user)
+    await bot._on_request_selected(inter_ok, media_type="movie", result=new_item)
     arr.add_media.assert_awaited_once_with(
         "movie", new_item, skip_duplicate_check=True, requester_id=201
     )
-    assert (await db.get_request(oldest.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
-
-    alice_reqs = await db.list_requests(user_id=201)
-    assert any(
-        r.title == "Inception" and r.status == RequestStatus.PENDING for r in alice_reqs
+    assert (
+        "Requested **Inception**"
+        in inter_ok.response.edit_message.await_args.kwargs["content"]
     )
-    msg = confirm_inter.response.edit_message.await_args.kwargs["content"]
-    assert "Deleted your oldest request **Old Flick**" in msg
-    assert "Requested **Inception**" in msg
 
 
-async def test_max_requests_deletion_approval_releases_ownership_and_auto_submits(
+async def test_max_requests_with_out_of_window_deletion_and_pending_deletion_approval(
     make_bot,
 ) -> None:
     bot, arr, db, dispatcher = await make_bot(
-        max_requests=1, max_gb=50.0, require_for_deletions=True
+        max_requests=1, max_gb=-1, require_for_deletions=True
     )
-    oldest = await db.create_request(
+    now = datetime.now(UTC)
+    # Out-of-window item (15 days ago) plus 1 in-window item (1 day ago)
+    old_show = await db.create_request(
         user_id=201,
         username="alice",
         media_type="tv",
@@ -223,134 +206,18 @@ async def test_max_requests_deletion_approval_releases_ownership_and_auto_submit
         arr_id=55,
         size_gb=15.0,
         status=RequestStatus.COMPLETED,
-    )
-    new_item = MediaSearchResult(
-        media_type="movie",
-        external_id=27205,
-        title="Inception",
-        year=2010,
-        overview="Dreams.",
-        poster_url=None,
-        estimated_size_gb=12.0,
-        in_library=False,
-        arr_id=None,
-        raw={"tmdbId": 27205, "title": "Inception"},
-    )
-    arr.add_media.return_value = LibraryItem(
-        media_type="movie",
-        arr_id=77,
-        external_id=27205,
-        title="Inception",
-        year=2010,
-        size_on_disk_gb=0.0,
-        monitored=True,
-        has_file=False,
-    )
-
-    user = _make_user(201, "alice")
-    inter = _make_interaction(user)
-    await bot._on_request_selected(inter, media_type="movie", result=new_item)
-    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs[
-        "view"
-    ]
-
-    confirm_inter = _make_interaction(user)
-    await view.confirm_button.callback(confirm_inter)
-
-    # Deletion goes to admin approval, NOT executed immediately
-    arr.delete_media.assert_not_awaited()
-    dispatcher.assert_awaited_once()
-    pending_del = await db.list_pending_approvals(action_type=ApprovalActionType.DELETE)
-    assert len(pending_del) == 1
-    assert pending_del[0].request_id == oldest.id
-
-    # Ownership released immediately -> oldest is PENDING_DELETION and new request is auto-submitted
-    updated_oldest = await db.get_request(oldest.id)
-    assert updated_oldest is not None
-    assert updated_oldest.status == RequestStatus.PENDING_DELETION
-    arr.add_media.assert_awaited_once_with(
-        "movie", new_item, skip_duplicate_check=True, requester_id=201
-    )
-    # New request is still PENDING (not yet downloading), so it does not count toward quota yet
-    usage_pending = await db.get_user_quota_usage(201, window_days=7)
-    assert usage_pending.request_count == 0
-    assert usage_pending.total_gb == pytest.approx(0.0)
-
-    # Once it starts downloading or completes, it counts toward quota
-    await db.update_request_status(request_id=2, status=RequestStatus.COMPLETED)
-    usage = await db.get_user_quota_usage(201, window_days=7)
-    assert usage.request_count == 1
-    assert usage.total_gb == pytest.approx(12.0)
-
-    msg = confirm_inter.response.edit_message.await_args.kwargs["content"]
-    assert "no longer its owner" in msg
-    assert "Requested **Inception**" in msg
-
-
-async def test_max_requests_remove_oldest_still_enforces_gb_limit(make_bot) -> None:
-    bot, arr, db, _ = await make_bot(
-        max_requests=1, max_gb=20.0, require_for_deletions=False
-    )
-    oldest = await db.create_request(
-        user_id=201,
-        username="alice",
-        media_type="movie",
-        title="Old Download",
-        external_id=10,
-        size_gb=5.0,
-        status=RequestStatus.DOWNLOADING,
-    )
-    huge_item = MediaSearchResult(
-        media_type="movie",
-        external_id=27205,
-        title="Huge 4K",
-        year=2024,
-        overview="",
-        poster_url=None,
-        estimated_size_gb=30.0,
-        in_library=False,
-        arr_id=None,
-        raw={"tmdbId": 27205, "title": "Huge 4K"},
-    )
-
-    user = _make_user(201, "alice")
-    inter = _make_interaction(user)
-    await bot._on_request_selected(inter, media_type="movie", result=huge_item)
-    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs[
-        "view"
-    ]
-
-    confirm_inter = _make_interaction(user)
-    await view.confirm_button.callback(confirm_inter)
-
-    assert (await db.get_request(oldest.id)).status == RequestStatus.CANCELLED  # type: ignore[union-attr]
-    arr.add_media.assert_not_awaited()
-    msg = confirm_inter.response.edit_message.await_args.kwargs["content"]
-    assert "Removed your oldest request **Old Download**" in msg
-    assert "Storage quota exceeded" in msg
-
-
-async def test_quota_removal_and_request_approvals_route_to_admin_channel(
-    make_bot,
-) -> None:
-    bot, _, db, _ = await make_bot(
-        use_real_dispatcher=True,
-        notification_channel_id=8888,
-        admin_channel_id=7777,
-        max_requests=1,
-        max_gb=50.0,
-        require_for_requests=True,
-        require_for_deletions=True,
+        created_at=now - timedelta(days=15),
     )
     await db.create_request(
         user_id=201,
         username="alice",
-        media_type="tv",
-        title="Old Show",
-        external_id=100,
-        arr_id=55,
-        size_gb=15.0,
+        media_type="movie",
+        title="Recent Movie",
+        external_id=101,
+        arr_id=56,
+        size_gb=10.0,
         status=RequestStatus.COMPLETED,
+        created_at=now - timedelta(days=1),
     )
     new_item = MediaSearchResult(
         media_type="movie",
@@ -364,41 +231,152 @@ async def test_quota_removal_and_request_approvals_route_to_admin_channel(
         arr_id=None,
         raw={"tmdbId": 27205, "title": "Inception"},
     )
-
-    notif_ch = SimpleNamespace(
-        id=8888, send=AsyncMock(return_value=SimpleNamespace(id=9201))
+    arr.add_media.return_value = LibraryItem(
+        media_type="movie",
+        arr_id=77,
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
     )
-    admin_ch = SimpleNamespace(
-        id=7777,
-        send=AsyncMock(
-            side_effect=[SimpleNamespace(id=9202), SimpleNamespace(id=9203)]
-        ),
-    )
-    channels = {8888: notif_ch, 7777: admin_ch}
-    bot.get_channel = MagicMock(side_effect=lambda cid: channels.get(cid))  # type: ignore[method-assign]
-    bot.add_view = MagicMock()  # type: ignore[method-assign]
 
     user = _make_user(201, "alice")
-    inter = _make_interaction(user, channel_id=8888)
-    await bot._on_request_selected(inter, media_type="movie", result=new_item)
-    view: ConfirmRemoveOldestView = inter.response.edit_message.await_args.kwargs[
-        "view"
-    ]
-
-    confirm_inter = _make_interaction(user, channel_id=8888)
-    await view.confirm_button.callback(confirm_inter)
-
-    # Both deletion and request approvals go to admin_channel_id (7777), never notification_channel_id
-    assert admin_ch.send.await_count == 2
-    notif_ch.send.assert_not_awaited()
-
-    del_approvals = await db.list_pending_approvals(
-        action_type=ApprovalActionType.DELETE
+    # Nominate out-of-window show for deletion -> PENDING_DELETION counts as deleted
+    await bot._on_delete_confirmed(
+        _make_interaction(user),
+        LibraryItem(
+            media_type="tv",
+            arr_id=55,
+            external_id=100,
+            title="Old Show",
+            year=2020,
+            size_on_disk_gb=15.0,
+            monitored=True,
+            has_file=True,
+        ),
     )
-    req_approvals = await db.list_pending_approvals(
-        action_type=ApprovalActionType.REQUEST
+    dispatcher.assert_awaited_once()
+    assert (await db.get_request(old_show.id)).status == RequestStatus.PENDING_DELETION  # type: ignore[union-attr]
+
+    # In-window count is still 1/1, but deletion since last request lets Inception proceed
+    inter_ok = _make_interaction(user)
+    await bot._on_request_selected(inter_ok, media_type="movie", result=new_item)
+    arr.add_media.assert_awaited_once_with(
+        "movie", new_item, skip_duplicate_check=True, requester_id=201
     )
-    assert len(del_approvals) == 1
-    assert del_approvals[0].channel_id == 7777
-    assert len(req_approvals) == 1
-    assert req_approvals[0].channel_id == 7777
+
+    # Second request right away is blocked even if Recent Movie wasn't touched
+    second_item = MediaSearchResult(
+        media_type="movie",
+        external_id=27206,
+        title="Dune",
+        year=2021,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=10.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27206, "title": "Dune"},
+    )
+    inter_blocked = _make_interaction(user)
+    await bot._on_request_selected(
+        inter_blocked, media_type="movie", result=second_item
+    )
+    assert (
+        "Request limit reached"
+        in inter_blocked.response.edit_message.await_args.kwargs["content"]
+    )
+
+
+async def test_max_gb_allows_pushing_over_limit_then_blocks_until_below(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(
+        max_requests=-1, max_gb=20.0, require_for_deletions=False
+    )
+    first_req = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Existing Film",
+        external_id=10,
+        arr_id=50,
+        size_gb=15.0,
+        status=RequestStatus.COMPLETED,
+    )
+    big_item = MediaSearchResult(
+        media_type="movie",
+        external_id=27205,
+        title="Big 4K",
+        year=2024,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=20.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27205, "title": "Big 4K"},
+    )
+    arr.add_media.return_value = LibraryItem(
+        media_type="movie",
+        arr_id=77,
+        external_id=27205,
+        title="Big 4K",
+        year=2024,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+    )
+
+    user = _make_user(201, "alice")
+    # 15.0 GB < 20.0 GB -> allowed even though 15 + 20 > 20
+    inter_push = _make_interaction(user)
+    await bot._on_request_selected(inter_push, media_type="movie", result=big_item)
+    arr.add_media.assert_awaited_once()
+
+    # Mark Big 4K as downloading with 10.0 GB -> total is now 25.0 GB (>= 20.0 GB)
+    big_req = next(
+        r for r in await db.list_requests(user_id=201) if r.title == "Big 4K"
+    )
+    await db.update_request_status(big_req.id, RequestStatus.DOWNLOADING, size_gb=10.0)
+
+    next_item = MediaSearchResult(
+        media_type="movie",
+        external_id=27206,
+        title="Another Film",
+        year=2024,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=1.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 27206, "title": "Another Film"},
+    )
+    inter_over = _make_interaction(user)
+    await bot._on_request_selected(inter_over, media_type="movie", result=next_item)
+    over_msg = inter_over.response.edit_message.await_args.kwargs["content"]
+    assert "Storage quota exceeded: 25.0 GB used (limit: 20.0 GB" in over_msg
+    assert "below the limit" in over_msg
+
+    # Delete Existing Film (15.0 GB) -> remaining usage is 10.0 GB (< 20.0 GB) -> allowed again
+    await bot._on_delete_confirmed(
+        _make_interaction(user),
+        LibraryItem(
+            media_type="movie",
+            arr_id=50,
+            external_id=10,
+            title="Existing Film",
+            year=2020,
+            size_on_disk_gb=15.0,
+            monitored=True,
+            has_file=True,
+        ),
+    )
+    assert (await db.get_request(first_req.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+
+    inter_recovered = _make_interaction(user)
+    await bot._on_request_selected(
+        inter_recovered, media_type="movie", result=next_item
+    )
+    assert arr.add_media.await_count == 2

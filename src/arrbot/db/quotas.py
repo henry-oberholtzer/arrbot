@@ -9,15 +9,14 @@ from arrbot.db.base import DatabaseBase
 from arrbot.db.models import (
     ACTIVE_REQUEST_STATUSES,
     NON_QUOTA_STATUSES,
-    MediaRequest,
     RequestStatus,
     UserQuotaUsage,
 )
-from arrbot.db.schema import _format_dt, _parse_dt, _row_to_request, _utc_now
+from arrbot.db.schema import _format_dt, _parse_dt, _utc_now
 
 
 class QuotaQueriesMixin(DatabaseBase):
-    """User quota usage and oldest-counted request queries."""
+    """User quota usage and deletion-history queries."""
 
     @staticmethod
     def _normalize_window_days(window_days: int | None) -> int | None:
@@ -87,31 +86,6 @@ class QuotaQueriesMixin(DatabaseBase):
             total_gb=float(row["total_gb"]),
             window_days=effective_window,
         )
-
-    async def get_oldest_counted_request(
-        self,
-        user_id: int,
-        *,
-        window_days: int | None = None,
-        now: datetime | None = None,
-    ) -> MediaRequest | None:
-        """Return the oldest request counting toward a user's quota."""
-        where_sql, params, _ = self._build_quota_filter(
-            user_id=user_id, window_days=window_days, now=now
-        )
-        conn = self._require_conn()
-
-        async with conn.execute(
-            f"""
-            SELECT * FROM media_requests
-            WHERE {where_sql}
-            ORDER BY created_at ASC, id ASC
-            LIMIT 1
-            """,
-            params,
-        ) as cursor:
-            row = await cursor.fetchone()
-        return _row_to_request(row) if row is not None else None
 
     async def has_deleted_request_since_last_request(self, user_id: int) -> bool:
         """Return True if the user deleted a request after their latest active request."""

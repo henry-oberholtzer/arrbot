@@ -350,21 +350,3 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
     arr.request_series_season.assert_awaited_with(
         15, SeasonSelection(season_number=1), requester_id=201
     )
-
-    # Releasing an oldest season request when another season is active retains the series
-    s3_req = await db.create_request(
-        user_id=201,
-        username="alice",
-        media_type="tv",
-        title="Severance",
-        external_id=371980,
-        arr_id=15,
-        status=RequestStatus.PENDING,
-        season_mode="season",
-        season_number=3,
-    )
-    arr.find_in_queue.return_value = None
-    release_msg = await bot._remove_oldest_request(_make_interaction(user), s3_req)
-    assert "kept for other requester" in release_msg
-    arr.delete_media.assert_not_awaited()
-    assert (await db.get_request(s3_req.id)).status == RequestStatus.RETAINED  # type: ignore[union-attr]

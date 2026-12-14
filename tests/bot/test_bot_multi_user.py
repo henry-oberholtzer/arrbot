@@ -96,22 +96,6 @@ async def test_multiple_users_can_request_same_item_and_safe_cancel_delete(
     assert (await db.get_request(active_reqs[0].id)).status == RequestStatus.CANCELLED  # type: ignore[union-attr]
     assert (await db.get_request(active_reqs[1].id)).status == RequestStatus.DOWNLOADING  # type: ignore[union-attr]
 
-    # Re-add Alice so both hold active requests, then test oldest release retains media for Bob
-    alice_req2 = await db.create_request(
-        user_id=201,
-        username="alice",
-        media_type="tv",
-        title="Severance",
-        external_id=371980,
-        arr_id=55,
-        size_gb=15.0,
-        status=RequestStatus.DOWNLOADING,
-    )
-    msg = await bot._remove_oldest_request(_make_interaction(alice), alice_req2)
-    assert "kept for other requester" in msg
-    arr.delete_media.assert_not_awaited()
-    assert (await db.get_request(alice_req2.id)).status == RequestStatus.RETAINED  # type: ignore[union-attr]
-
     # Admin deleting the item marks all remaining active requests as DELETED
     await bot._on_delete_confirmed(
         _make_interaction(_make_user(100, "admin")),

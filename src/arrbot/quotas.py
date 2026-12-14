@@ -86,7 +86,29 @@ class QuotaService:
                 remaining_gb=rem_gb,
             )
 
-        if max_requests is not None and usage.request_count + 1 > max_requests:
+        if max_gb is not None:
+            limit_gb = round(max_gb, 6)
+            if round(usage.total_gb, 6) >= limit_gb:
+                scope = f" over {window} days" if window is not None else ""
+                return QuotaDecision(
+                    allowed=False,
+                    bypassed=False,
+                    reason=(
+                        f"Storage quota exceeded: {usage.total_gb:.1f} GB used "
+                        f"(limit: {max_gb:.1f} GB{scope}). "
+                        "Delete items until you are below the limit."
+                    ),
+                    usage=usage,
+                    remaining_requests=rem_reqs,
+                    remaining_gb=0.0,
+                    violation_type="max_gb",
+                )
+
+        if (
+            max_requests is not None
+            and usage.request_count + 1 > max_requests
+            and not await self._db.has_deleted_request_since_last_request(user.id)
+        ):
             scope = (
                 f"requests in the last {window} days"
                 if window is not None
@@ -97,33 +119,13 @@ class QuotaService:
                 bypassed=False,
                 reason=(
                     f"Request limit reached: {usage.request_count}/{max_requests} "
-                    f"{scope}."
+                    f"{scope}. You need to delete a request before submitting a new one."
                 ),
                 usage=usage,
                 remaining_requests=0,
                 remaining_gb=rem_gb,
                 violation_type="max_requests",
             )
-
-        if max_gb is not None:
-            projected_gb = round(usage.total_gb + additional_gb, 6)
-            limit_gb = round(max_gb, 6)
-            already_at_or_over = round(usage.total_gb, 6) >= limit_gb
-            if already_at_or_over or projected_gb > limit_gb:
-                scope = f" over {window} days" if window is not None else ""
-                return QuotaDecision(
-                    allowed=False,
-                    bypassed=False,
-                    reason=(
-                        f"Storage quota exceeded: {usage.total_gb:.1f} GB used + "
-                        f"{additional_gb:.1f} GB > {max_gb:.1f} GB limit"
-                        f"{scope}."
-                    ),
-                    usage=usage,
-                    remaining_requests=rem_reqs,
-                    remaining_gb=0.0 if already_at_or_over else rem_gb,
-                    violation_type="max_gb",
-                )
 
         return QuotaDecision(
             allowed=True,
@@ -132,17 +134,6 @@ class QuotaService:
             usage=usage,
             remaining_requests=rem_reqs,
             remaining_gb=rem_gb,
-        )
-
-    async def get_oldest_counted_request(
-        self,
-        user_id: int,
-        *,
-        now: datetime | None = None,
-    ) -> MediaRequest | None:
-        """Return the user's oldest request counting toward their quota."""
-        return await self._db.get_oldest_counted_request(
-            user_id, window_days=self._config.quotas.effective_window_days, now=now
         )
 
     async def get_user_summary(

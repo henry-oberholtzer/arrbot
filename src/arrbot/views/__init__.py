@@ -13,13 +13,9 @@ from arrbot.views.media_confirm import (
     MediaSelectView,
     RequestConfirmView,
 )
-from arrbot.views.request_views import (
-    ConfirmRemoveOldestView,
-    IncompleteRequestSelectView,
-)
+from arrbot.views.request_views import IncompleteRequestSelectView
 
 __all__ = [
-    "ConfirmRemoveOldestView",
     "DeleteConfirmView",
     "IncompleteRequestSelectView",
     "MediaSelectView",

@@ -14,7 +14,6 @@ from arrbot.db import ApprovalActionType, MediaRequest, RequestStatus
 from arrbot.logger import log_media_request
 from arrbot.permissions import is_admin
 from arrbot.views import (
-    ConfirmRemoveOldestView,
     RequestConfirmView,
     build_media_preview_embed,
 )
@@ -248,41 +247,6 @@ class RequestCommandsMixin(ArrBotBase):
             interaction.user, additional_gb=result.estimated_size_gb
         )
         if not decision.allowed:
-            if decision.violation_type == "max_requests":
-                oldest = await self.quotas.get_oldest_counted_request(
-                    interaction.user.id
-                )
-                if oldest is not None:
-                    oldest_title = self._format_title_with_season(
-                        oldest.title,
-                        season_mode=oldest.season_mode,
-                        season_number=oldest.season_number,
-                    )
-                    confirm_view = ConfirmRemoveOldestView(
-                        requester_id=interaction.user.id,
-                        oldest_request=oldest,
-                        on_confirm=lambda inter, old: self._on_remove_oldest_confirmed(  # type: ignore[attr-defined]
-                            inter,
-                            oldest=old,
-                            media_type=media_type,
-                            new_result=result,
-                            season=season,
-                        ),
-                    )
-                    await _edit_or_send(
-                        interaction,
-                        (
-                            f"{decision.reason}\n"
-                            f"You need to delete a request before requesting **{display_title}**.\n"
-                            f"Would you like to remove your oldest request: "
-                            f"**[{oldest.media_type.upper()}] {oldest_title}** "
-                            f"(status: `{oldest.status.value}`, requested {oldest.created_at.strftime('%Y-%m-%d')})?"
-                        ),
-                        embed=None,
-                        view=confirm_view,
-                    )
-                    return
-
             await _edit_or_send(
                 interaction,
                 decision.reason or "Request quota exceeded.",

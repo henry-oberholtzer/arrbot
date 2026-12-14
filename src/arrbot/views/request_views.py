@@ -1,4 +1,4 @@
-"""Interactive Discord UI views for removing incomplete or oldest requests."""
+"""Interactive Discord UI view for removing incomplete requests."""
 
 from __future__ import annotations
 
@@ -64,52 +64,3 @@ class IncompleteRequestSelectView(discord.ui.View):
         self.on_select = on_select
         self.select = _IncompleteRequestSelect(self.requests)
         self.add_item(self.select)
-
-
-class ConfirmRemoveOldestView(discord.ui.View):
-    """Confirmation view asking a user at request limit to remove their oldest request."""
-
-    def __init__(
-        self,
-        *,
-        requester_id: int,
-        oldest_request: MediaRequest,
-        on_confirm: Callable[[discord.Interaction, MediaRequest], Awaitable[None]],
-        timeout: float = 60.0,
-    ) -> None:
-        super().__init__(timeout=timeout)
-        self.requester_id = requester_id
-        self.oldest_request = oldest_request
-        self.on_confirm = on_confirm
-
-    def _disable_all(self) -> None:
-        for child in self.children:
-            if isinstance(child, discord.ui.Button):
-                child.disabled = True
-
-    @discord.ui.button(label="Remove Oldest & Submit", style=discord.ButtonStyle.danger)
-    async def confirm_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button[ConfirmRemoveOldestView],
-    ) -> None:
-        if await _reject_unauthorized(interaction, self.requester_id):
-            return
-        self._disable_all()
-        self.stop()
-        await self.on_confirm(interaction, self.oldest_request)
-
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
-    async def cancel_button(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button[ConfirmRemoveOldestView],
-    ) -> None:
-        if await _reject_unauthorized(interaction, self.requester_id):
-            return
-        self._disable_all()
-        self.stop()
-        await interaction.response.edit_message(
-            content="Request cancelled. Your existing requests were left unchanged.",
-            view=self,
-        )

@@ -205,15 +205,27 @@ async def test_max_gb_only_allows_many_requests_and_formats_footer_without_denom
                 created_at=now - timedelta(days=1),
             )
 
-        # 4 requests (40.0 GB) -> allowed for another 10.0 GB, blocked for 11.0 GB
-        d_ok = await quotas.evaluate_request(user, additional_gb=10.0, now=now)
+        # 4 requests (40.0 GB < 50.0 GB) -> allowed even if additional_gb pushes over 50.0 GB
+        d_ok = await quotas.evaluate_request(user, additional_gb=15.0, now=now)
         assert d_ok.allowed is True
         assert d_ok.remaining_requests is None
         assert d_ok.remaining_gb == 10.0
 
-        d_over = await quotas.evaluate_request(user, additional_gb=11.0, now=now)
+        # Once usage reaches 50.0 GB (>= max_gb), further requests are blocked
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Fifth Movie",
+            external_id=5,
+            size_gb=10.0,
+            status=RequestStatus.COMPLETED,
+            created_at=now - timedelta(hours=2),
+        )
+        d_over = await quotas.evaluate_request(user, additional_gb=1.0, now=now)
         assert d_over.allowed is False
         assert d_over.violation_type == "max_gb"
+        assert d_over.remaining_gb == 0.0
 
         arr = SimpleNamespace(
             get_status_overview=AsyncMock(
@@ -228,7 +240,7 @@ async def test_max_gb_only_allows_many_requests_and_formats_footer_without_denom
         me_inter = _make_interaction(user)
         await bot.handle_my_requests_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
-        assert me_embed.footer.text == "7d quota: 4 requests • 40.0/50.0 GB"
+        assert me_embed.footer.text == "7d quota: 5 requests • 50.0/50.0 GB"
 
 
 async def test_both_limits_disabled_allows_all_and_formats_plain_totals(

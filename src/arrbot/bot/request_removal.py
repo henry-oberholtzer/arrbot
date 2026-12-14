@@ -1,10 +1,9 @@
-"""Quota-slot eviction and incomplete-request removal handlers for ArrBot."""
+"""Deletion approval nomination and incomplete-request removal handlers for ArrBot."""
 
 from __future__ import annotations
 
 import discord
 
-from arrbot.arr_service import MediaSearchResult, SeasonSelection
 from arrbot.bot.base import ArrBotBase
 from arrbot.bot.constants import (
     INCOMPLETE_REQUEST_STATUSES,
@@ -12,7 +11,6 @@ from arrbot.bot.constants import (
 )
 from arrbot.bot.messaging import _edit_or_send, _send_interaction_message
 from arrbot.db import (
-    NON_QUOTA_STATUSES,
     ApprovalActionType,
     ApprovalStatus,
     MediaRequest,
@@ -25,7 +23,7 @@ from arrbot.views import IncompleteRequestSelectView
 
 
 class RequestRemovalMixin(ArrBotBase):
-    """Handles removing incomplete requests and freeing quota slots by removing oldest requests."""
+    """Handles incomplete request removal and deletion approval nomination."""
 
     async def _cancel_pending_approvals_for_request(
         self, request_id: int, *, cancelled_by: int
@@ -145,152 +143,6 @@ class RequestRemovalMixin(ArrBotBase):
                 and hasattr(self.arr, "unmonitor_series_season")
             ):
                 await self.arr.unmonitor_series_season(request.arr_id, season)
-
-    async def _remove_oldest_request(
-        self, interaction: discord.Interaction, request: MediaRequest
-    ) -> str:
-        """Remove or nominate an oldest request for deletion, freeing the user's quota slot."""
-        display_title = self._format_title_with_season(
-            request.title,
-            season_mode=request.season_mode,
-            season_number=request.season_number,
-        )
-        if request.status == RequestStatus.PENDING_APPROVAL:
-            await self.db.update_request_status(request.id, RequestStatus.CANCELLED)
-            await self._cancel_pending_approvals_for_request(
-                request.id, cancelled_by=interaction.user.id
-            )
-            log_media_request(
-                user_id=interaction.user.id,
-                username=str(interaction.user),
-                media_type=request.media_type,
-                title=display_title,
-                external_id=request.external_id,
-                status="cancelled",
-            )
-            return f"Cancelled your oldest pending request **{display_title}**."
-
-        if await self._has_other_arr_requests(request):
-            await self._release_season_from_arr(request)
-            await self.db.update_request_status(request.id, RequestStatus.RETAINED)
-            log_media_request(
-                user_id=interaction.user.id,
-                username=str(interaction.user),
-                media_type=request.media_type,
-                title=display_title,
-                external_id=request.external_id,
-                status="retained",
-            )
-            return (
-                f"Released your oldest request **{display_title}** "
-                f"(kept for other requester(s))."
-            )
-
-        if not await self._has_other_arr_requests(request):
-            queue_item = await self.arr.find_in_queue(
-                request.media_type,
-                arr_id=request.arr_id,
-                external_id=request.external_id,
-            )
-            if queue_item is not None:
-                await self.arr.remove_from_queue(
-                    request.media_type, queue_item.queue_id, remove_from_client=True
-                )
-
-        arr_id = request.arr_id
-        if arr_id is None:
-            lib_item = await self.arr.find_in_library(
-                request.media_type, request.external_id
-            )
-            if lib_item is not None:
-                arr_id = lib_item.arr_id
-
-        if arr_id is not None:
-            needs_del_approval = (
-                self.config.approvals.require_for_deletions
-                and not is_admin(interaction.user, self.config)
-            )
-            if needs_del_approval:
-                approval = await self._nominate_for_deletion_approval(
-                    interaction,
-                    media_type=request.media_type,
-                    title=request.title,
-                    external_id=request.external_id,
-                    arr_id=arr_id,
-                    size_gb=request.size_gb,
-                    active_req=request,
-                )
-                return (
-                    f"Nominated your oldest request **{display_title}** for admin deletion "
-                    f"(#{approval.id}); you are no longer its owner."
-                )
-
-            await self.arr.delete_media(request.media_type, arr_id, delete_files=True)
-            await self.db.update_request_status(request.id, RequestStatus.DELETED)
-            log_media_deletion(
-                user_id=interaction.user.id,
-                username=str(interaction.user),
-                media_type=request.media_type,
-                title=display_title,
-                external_id=request.external_id,
-                status="deleted",
-            )
-            return f"Deleted your oldest request **{display_title}**."
-
-        await self.db.update_request_status(request.id, RequestStatus.CANCELLED)
-        log_media_request(
-            user_id=interaction.user.id,
-            username=str(interaction.user),
-            media_type=request.media_type,
-            title=display_title,
-            external_id=request.external_id,
-            status="cancelled",
-        )
-        return f"Removed your oldest request **{display_title}**."
-
-    async def _on_remove_oldest_confirmed(
-        self,
-        interaction: discord.Interaction,
-        *,
-        oldest: MediaRequest,
-        media_type: str,
-        new_result: MediaSearchResult,
-        season: SeasonSelection | None = None,
-    ) -> None:
-        """Remove/nominate the user's oldest request and automatically submit the new one."""
-        current = await self.db.get_request(oldest.id)
-        if current is None or current.status in NON_QUOTA_STATUSES:
-            await _edit_or_send(
-                interaction,
-                "That request has already been removed or released.",
-                view=None,
-                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-            )
-            return
-
-        removal_note = await self._remove_oldest_request(interaction, current)
-
-        decision = await self.quotas.evaluate_request(
-            interaction.user, additional_gb=new_result.estimated_size_gb
-        )
-        if not decision.allowed:
-            await _edit_or_send(
-                interaction,
-                f"{removal_note}\nHowever, your new request could not be submitted: {decision.reason}",
-                view=None,
-                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-            )
-            return
-
-        submit_msg = await self._submit_or_queue_request(  # type: ignore[attr-defined]
-            interaction, media_type=media_type, result=new_result, season=season
-        )
-        await _edit_or_send(
-            interaction,
-            f"{removal_note}\n{submit_msg}",
-            view=None,
-            delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-        )
 
     async def handle_remove_incomplete_command(
         self, interaction: discord.Interaction

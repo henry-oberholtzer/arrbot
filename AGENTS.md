@@ -116,7 +116,7 @@ Notes:
 - **Request lifecycle nuances**:
   - Multi-user requests are supported: if media is already in the library without files or actively downloading, a second requester can attach a new `MediaRequest` (`PENDING` or `DOWNLOADING`) without duplicating the *arr entry.
   - `_reconcile_completed_requests()` checks Radarr/Sonarr when a `COMPLETED` DB row exists; if the media was removed externally, it marks the stale DB row `DELETED` so the item can be re-requested.
-  - When a user hits `max_requests`, `ConfirmRemoveOldestView` offers to cancel/release/nominate/delete their oldest counted request (`_remove_oldest_request()`) and submit the new one. If another user still has an active request on the same media, the oldest request is marked `RETAINED` instead of deleting the media.
+  - When `max_requests` is reached, `QuotaService` allows the request if the user has deleted (`DELETED` or `PENDING_DELETION`) a request since their last active request; otherwise, the request is blocked and the user is told to delete a request first. When `max_gb` is configured, requests are blocked once current usage reaches or exceeds `max_gb` until deletions bring usage below the limit.
 
 ### UI Views, Approvals, Notifications, & Polling
 - `src/arrbot/views/`: Interactive `discord.ui.View` components (`media_confirm.py`, `request_views.py`) and embed builders (`embeds.py`). Always guard callbacks with `_reject_unauthorized(interaction, requester_id)`.
