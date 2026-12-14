@@ -1,0 +1,169 @@
+"""Slash command tree registration for ArrBot."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import discord
+from discord import app_commands
+
+
+def register_bot_commands(bot: Any) -> None:
+    """Register slash command groups, commands, and global error handler on ``bot.tree``."""
+    request_group = app_commands.Group(
+        name="request",
+        description="Request TV shows or movies, or remove incomplete requests",
+    )
+
+    @request_group.command(name="tv", description="Request a TV series on Sonarr")
+    @app_commands.describe(name="TV series title to search for")
+    async def request_tv(interaction: discord.Interaction, name: str) -> None:
+        await bot.handle_request_command(interaction, media_type="tv", name=name)
+
+    @request_group.command(name="movie", description="Request a movie on Radarr")
+    @app_commands.describe(name="Movie title to search for")
+    async def request_movie(interaction: discord.Interaction, name: str) -> None:
+        await bot.handle_request_command(interaction, media_type="movie", name=name)
+
+    @request_group.command(
+        name="remove",
+        description="Remove one of your incomplete or pending requests",
+    )
+    async def request_remove(interaction: discord.Interaction) -> None:
+        await bot.handle_remove_incomplete_command(interaction)
+
+    sync_group = app_commands.Group(
+        name="sync",
+        description="Admin: sync Radarr or Sonarr tags with tracked requests",
+        parent=request_group,
+    )
+
+    @sync_group.command(
+        name="tv",
+        description="Admin: sync Sonarr series tags with tracked requests",
+    )
+    async def request_sync_tv(interaction: discord.Interaction) -> None:
+        await bot.handle_request_sync_command(interaction, media_type="tv")
+
+    @sync_group.command(
+        name="movie",
+        description="Admin: sync Radarr movie tags with tracked requests",
+    )
+    async def request_sync_movie(interaction: discord.Interaction) -> None:
+        await bot.handle_request_sync_command(interaction, media_type="movie")
+
+    delete_group = app_commands.Group(
+        name="delete",
+        description="Delete a TV series or movie from Sonarr/Radarr",
+    )
+
+    @delete_group.command(name="tv", description="Delete a TV series from Sonarr")
+    @app_commands.describe(name="TV series title in Sonarr library")
+    async def delete_tv(interaction: discord.Interaction, name: str) -> None:
+        await bot.handle_delete_command(interaction, media_type="tv", name=name)
+
+    @delete_group.command(name="movie", description="Delete a movie from Radarr")
+    @app_commands.describe(name="Movie title in Radarr library")
+    async def delete_movie(interaction: discord.Interaction, name: str) -> None:
+        await bot.handle_delete_command(interaction, media_type="movie", name=name)
+
+    @app_commands.command(
+        name="status",
+        description="View active downloads, completed media, and your requests",
+    )
+    async def status_command(interaction: discord.Interaction) -> None:
+        await bot.handle_status_command(interaction)
+
+    @app_commands.command(
+        name="help", description="Show available commands and how to use them"
+    )
+    async def help_command(interaction: discord.Interaction) -> None:
+        await bot.handle_help_command(interaction)
+
+    requests_group = app_commands.Group(
+        name="requests",
+        description="Inspect personal request history, quota usage, and user totals",
+    )
+
+    @requests_group.command(
+        name="me",
+        description="View your own requests, statuses, and remaining quota",
+    )
+    @app_commands.describe(
+        status="Optional status filter (e.g. downloading, completed)"
+    )
+    async def requests_me(
+        interaction: discord.Interaction, status: str | None = None
+    ) -> None:
+        await bot.handle_my_requests_command(interaction, status=status)
+
+    @requests_group.command(
+        name="users",
+        description="Admin: view per-user request counts and GB totals",
+    )
+    @app_commands.describe(
+        user="Optional specific user to inspect",
+        all_time="Include all-time totals instead of only the rolling quota window",
+    )
+    async def requests_users(
+        interaction: discord.Interaction,
+        user: discord.User | None = None,
+        all_time: bool = False,
+    ) -> None:
+        await bot.handle_admin_user_requests_command(
+            interaction, target_user=user, all_time=all_time
+        )
+
+    report_group = app_commands.Group(
+        name="report",
+        description="Report an issue with a movie or TV series in the library",
+    )
+
+    @report_group.command(
+        name="movie", description="Report an issue with a movie in Radarr"
+    )
+    @app_commands.describe(
+        name="Movie title to search in the library",
+        issue="Description of the issue",
+    )
+    async def report_movie(
+        interaction: discord.Interaction, name: str, issue: str
+    ) -> None:
+        await bot.handle_report_command(
+            interaction, media_type="movie", name=name, issue=issue
+        )
+
+    @report_group.command(
+        name="tv", description="Report an issue with a TV series in Sonarr"
+    )
+    @app_commands.describe(
+        name="TV series title to search in the library",
+        issue="Description of the issue",
+    )
+    async def report_tv(
+        interaction: discord.Interaction, name: str, issue: str
+    ) -> None:
+        await bot.handle_report_command(
+            interaction, media_type="tv", name=name, issue=issue
+        )
+
+    @app_commands.command(
+        name="resolve", description="Admin: resolve an open media issue report"
+    )
+    @app_commands.describe(
+        report_id="Numeric ID of the report to resolve",
+        note="Optional resolution note to share with the reporter",
+    )
+    async def resolve_command(
+        interaction: discord.Interaction, report_id: int, note: str | None = None
+    ) -> None:
+        await bot.handle_resolve_command(interaction, report_id=report_id, note=note)
+
+    bot.tree.add_command(request_group)
+    bot.tree.add_command(delete_group)
+    bot.tree.add_command(report_group)
+    bot.tree.add_command(resolve_command)
+    bot.tree.add_command(status_command)
+    bot.tree.add_command(help_command)
+    bot.tree.add_command(requests_group)
+    bot.tree.on_error = bot.on_app_command_error
