@@ -292,13 +292,27 @@ async def test_has_deleted_request_since_last_request_and_deleted_at_tracking(
         )
         assert await db.has_deleted_request_since_last_request(10) is True
 
-        # Admin denying deletion (RETAINED) clears deleted_at and no longer counts
-        await db.update_request_status(
-            req1.id, RequestStatus.RETAINED, updated_at=now + timedelta(minutes=5)
+        # Transferring ownership (e.g. denied deletion) assigns to new owner, clears deleted_at, and removes deletion credit from old user
+        transferred = await db.transfer_request_ownership(
+            req1.id,
+            new_user_id=99,
+            new_username="admin_bob",
+            updated_at=now + timedelta(minutes=5),
         )
-        reloaded_req1 = await db.get_request(req1.id)
-        assert reloaded_req1 is not None and reloaded_req1.deleted_at is None
+        assert transferred is not None
+        assert transferred.user_id == 99
+        assert transferred.username == "admin_bob"
+        assert transferred.status == RequestStatus.COMPLETED
+        assert transferred.deleted_at is None
         assert await db.has_deleted_request_since_last_request(10) is False
+
+        # Re-create/assign req1 back to user 10 to test re-nomination flow
+        await db.transfer_request_ownership(
+            req1.id,
+            new_user_id=10,
+            new_username="alice",
+            updated_at=now + timedelta(minutes=6),
+        )
 
         # Re-nominate req1 at T+10m, submit req3 at T+20m -> req3 consumes credit
         t_nom = now + timedelta(minutes=10)
@@ -372,10 +386,15 @@ async def test_has_deleted_request_since_last_request_and_deleted_at_tracking(
                 arr_id, size_gb, status, created_at, updated_at
             ) VALUES
             (20, 'bob', 'movie', 'Active', 1, 1, 5.0, 'completed', '2026-12-01T12:00:00.000000Z', '2026-12-01T12:00:00.000000Z'),
-            (20, 'bob', 'movie', 'Legacy Deleted', 2, 2, 5.0, 'deleted', '2026-11-01T12:00:00.000000Z', '2026-12-02T12:00:00.000000Z');
+            (20, 'bob', 'movie', 'Legacy Deleted', 2, 2, 5.0, 'deleted', '2026-11-01T12:00:00.000000Z', '2026-12-02T12:00:00.000000Z'),
+            (20, 'bob', 'movie', 'Legacy Retained', 3, 3, 5.0, 'retained', '2026-10-01T12:00:00.000000Z', '2026-12-01T13:00:00.000000Z');
             """
         )
         await conn.commit()
 
     async with Database(legacy_path) as migrated:
         assert await migrated.has_deleted_request_since_last_request(20) is True
+        all_bob = await migrated.list_requests(user_id=20)
+        retained_migrated = next(r for r in all_bob if r.title == "Legacy Retained")
+        assert retained_migrated.status == RequestStatus.DELETED
+        assert retained_migrated.deleted_at == datetime(2026, 12, 1, 13, 0, tzinfo=UTC)

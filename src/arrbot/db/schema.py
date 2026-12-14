@@ -266,4 +266,12 @@ async def ensure_schema(conn: aiosqlite.Connection) -> None:
             ("season_mode", "TEXT"),
         ),
     )
+    await conn.execute(
+        """
+        UPDATE media_requests
+        SET status = ?, deleted_at = COALESCE(deleted_at, updated_at)
+        WHERE status = 'retained'
+        """,
+        (RequestStatus.DELETED.value,),
+    )
     await conn.commit()

@@ -19,7 +19,6 @@ class RequestStatus(StrEnum):
     DOWNLOADING = "downloading"
     COMPLETED = "completed"
     PENDING_DELETION = "pending_deletion"
-    RETAINED = "retained"
     REJECTED = "rejected"
     CANCELLED = "cancelled"
     DELETED = "deleted"
@@ -55,7 +54,6 @@ NON_QUOTA_STATUSES = (
     RequestStatus.FAILED,
     RequestStatus.DELETED,
     RequestStatus.PENDING_DELETION,
-    RequestStatus.RETAINED,
     RequestStatus.APPROVED,
     RequestStatus.PENDING_APPROVAL,
     RequestStatus.PENDING,

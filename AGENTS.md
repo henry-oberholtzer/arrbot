@@ -94,7 +94,7 @@ Notes:
 - Three tables: `media_requests`, `pending_approvals`, and `media_reports`.
 - `initialize()` runs `SCHEMA_SQL` (`CREATE TABLE IF NOT EXISTS ...`) via `ensure_schema()` in `db/schema.py` and performs additive `PRAGMA table_info` column checks (e.g., adding `poster_url` if absent). Keep migrations idempotent.
 - Domain states (`db/models.py`) use `StrEnum`: `RequestStatus`, `ApprovalActionType`, `ApprovalStatus`, `ReportStatus`.
-- Quota-excluded statuses are centralized in `NON_QUOTA_STATUSES` (`REJECTED`, `CANCELLED`, `FAILED`, `DELETED`, `PENDING_DELETION`, `RETAINED`). Active states are in `ACTIVE_REQUEST_STATUSES`.
+- Quota-excluded statuses are centralized in `NON_QUOTA_STATUSES` (`REJECTED`, `CANCELLED`, `FAILED`, `DELETED`, `PENDING_DELETION`). Active states are in `ACTIVE_REQUEST_STATUSES`.
 - All timestamps are persisted as UTC strings (`_UTC_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"`) via `_utc_now()`, `_format_dt()`, and `_parse_dt()`. Methods accept optional `now`/`created_at`/`updated_at`/`decided_at` arguments for deterministic testing.
 
 ### *arr Integration (`src/arrbot/arr_service/`)

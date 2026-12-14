@@ -213,7 +213,7 @@ async def test_quota_request_count_boundary_window_expiration_and_admin_bypass(
             await quotas.evaluate_request(user, additional_gb=-1.0)
 
 
-async def test_pending_deletion_and_retained_do_not_count_toward_quota(
+async def test_pending_deletion_and_deleted_do_not_count_toward_quota(
     tmp_path: Path,
 ) -> None:
     cfg = _make_config(tmp_path, window_days=7, max_requests=1, max_gb=50.0)
@@ -261,7 +261,7 @@ async def test_pending_deletion_and_retained_do_not_count_toward_quota(
         assert d1.allowed is True
         assert d1.remaining_requests == 1
 
-        await db.update_request_status(req.id, RequestStatus.RETAINED)
+        await db.update_request_status(req.id, RequestStatus.DELETED)
         d2 = await quotas.evaluate_request(user, additional_gb=25.0, now=now)
         assert d2.allowed is True
         assert d2.remaining_requests == 1

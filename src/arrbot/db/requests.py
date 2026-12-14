@@ -236,7 +236,7 @@ class RequestsMixin(DatabaseBase):
         if resolved_status in (RequestStatus.DELETED, RequestStatus.PENDING_DELETION):
             updates.append("deleted_at = COALESCE(deleted_at, ?)")
             params.append(timestamp)
-        elif resolved_status == RequestStatus.RETAINED:
+        elif resolved_status in ACTIVE_REQUEST_STATUSES:
             updates.append("deleted_at = NULL")
         cursor = await conn.execute(
             f"UPDATE media_requests SET {', '.join(updates)} WHERE {where_sql}",
@@ -360,7 +360,7 @@ class RequestsMixin(DatabaseBase):
         if resolved_status in (RequestStatus.DELETED, RequestStatus.PENDING_DELETION):
             updates.append("deleted_at = COALESCE(deleted_at, ?)")
             params.append(timestamp)
-        elif resolved_status == RequestStatus.RETAINED:
+        elif resolved_status in ACTIVE_REQUEST_STATUSES:
             updates.append("deleted_at = NULL")
         if arr_id is not None:
             updates.append("arr_id = ?")
@@ -379,6 +379,47 @@ class RequestsMixin(DatabaseBase):
         cursor = await conn.execute(
             f"UPDATE media_requests SET {', '.join(updates)} WHERE id = ?",
             params,
+        )
+        await conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        return await self.get_request(request_id)
+
+    async def transfer_request_ownership(
+        self,
+        request_id: int,
+        *,
+        new_user_id: int,
+        new_username: str,
+        status: RequestStatus | str = RequestStatus.COMPLETED,
+        updated_at: datetime | None = None,
+    ) -> MediaRequest | None:
+        """Transfer a request to a new owner, restoring status and clearing deleted_at."""
+        if new_user_id <= 0:
+            raise ValueError("new_user_id must be positive.")
+        conn = self._require_conn()
+        resolved_status = RequestStatus(status)
+        timestamp = _format_dt(_utc_now(updated_at))
+        deleted_at = (
+            timestamp
+            if resolved_status
+            in (RequestStatus.DELETED, RequestStatus.PENDING_DELETION)
+            else None
+        )
+        cursor = await conn.execute(
+            """
+            UPDATE media_requests
+            SET user_id = ?, username = ?, status = ?, updated_at = ?, deleted_at = ?
+            WHERE id = ?
+            """,
+            (
+                new_user_id,
+                new_username,
+                resolved_status.value,
+                timestamp,
+                deleted_at,
+                request_id,
+            ),
         )
         await conn.commit()
         if cursor.rowcount == 0:
