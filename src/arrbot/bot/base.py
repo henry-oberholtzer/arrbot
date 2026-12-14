@@ -12,7 +12,6 @@ from arrbot.approvals import ApprovalWorkflow
 from arrbot.arr_service import ArrService, ArrServiceError, SeasonSelection
 from arrbot.bot.commands import register_bot_commands
 from arrbot.bot.constants import (
-    REQUEST_DISMISS_AFTER_SECONDS,
     ApprovalDispatcher,
     DiscordConnectionError,
     build_invite_url,
@@ -233,19 +232,6 @@ class ArrBotBase(commands.Bot):
         """Return a rejection reason if adding a request would exceed user quotas."""
         decision = await self.quotas.evaluate_request(user, additional_gb=additional_gb)
         return None if decision.allowed else decision.reason
-
-    async def _enforce_request_channel(self, interaction: discord.Interaction) -> bool:
-        """Restrict /request and /report commands to notification_channel_id when configured."""
-        channel_id = self.config.discord.notification_channel_id
-        if channel_id is None or getattr(interaction, "channel_id", None) == channel_id:
-            return True
-        await _send_interaction_message(
-            interaction,
-            f"Requests can only be made in <#{channel_id}>.",
-            ephemeral=True,
-            delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-        )
-        return False
 
     @staticmethod
     def _format_title_with_season(

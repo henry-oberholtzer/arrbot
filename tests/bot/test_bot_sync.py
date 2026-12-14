@@ -49,13 +49,6 @@ async def test_request_sync_movie_permissions_channel_reconcile_and_unclaimed(
         in non_admin_inter.response.send_message.await_args.kwargs["content"]
     )
 
-    # Admin in wrong channel rejected by _enforce_request_channel
-    wrong_chan_inter = _make_interaction(admin, channel_id=1234, guild=guild)
-    await bot.handle_request_sync_command(wrong_chan_inter, media_type="movie")
-    assert (
-        "<#8888>" in wrong_chan_inter.response.send_message.await_args.kwargs["content"]
-    )
-
     arr.list_tags.return_value = {
         1: "201",
         2: "202",

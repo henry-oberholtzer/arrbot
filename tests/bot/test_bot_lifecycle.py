@@ -183,40 +183,30 @@ async def test_setup_hook_defers_guild_sync_on_forbidden_and_syncs_on_join(
     assert bot.tree.sync.await_args_list[1].kwargs["guild"].id == 55555
 
 
-async def test_request_commands_restricted_to_notification_channel(make_bot) -> None:
+async def test_request_commands_allowed_in_any_channel_when_notification_channel_set(
+    make_bot,
+) -> None:
     bot, arr, _, _ = await make_bot(notification_channel_id=8888)
     user = _make_user(201, "alice")
 
-    # Wrong channel -> rejected ephemerally with channel mention and auto-dismiss
-    wrong_movie_inter = _make_interaction(
-        user, command_name="request movie", channel_id=1111
-    )
-    await bot.handle_request_command(
-        wrong_movie_inter, media_type="movie", name="Inception"
-    )
-    wrong_kwargs = wrong_movie_inter.response.send_message.await_args.kwargs
-    assert "<#8888>" in wrong_kwargs["content"]
-    assert wrong_kwargs["ephemeral"] is True
-    assert wrong_kwargs["delete_after"] == REQUEST_DISMISS_AFTER_SECONDS
-    arr.search.assert_not_awaited()
-
-    wrong_remove_inter = _make_interaction(
-        user, command_name="request remove", channel_id=1111
-    )
-    await bot.handle_remove_incomplete_command(wrong_remove_inter)
-    assert (
-        "<#8888>"
-        in wrong_remove_inter.response.send_message.await_args.kwargs["content"]
-    )
-
-    # Correct channel -> allowed
+    # /request works outside notification_channel_id and still auto-dismisses empty search results
     arr.search.return_value = []
-    ok_inter = _make_interaction(user, command_name="request tv", channel_id=8888)
+    other_ch_inter = _make_interaction(user, command_name="request tv", channel_id=1111)
     followup_msg = SimpleNamespace(delete=AsyncMock())
-    ok_inter.followup.send = AsyncMock(return_value=followup_msg)
-    await bot.handle_request_command(ok_inter, media_type="tv", name="Severance")
+    other_ch_inter.followup.send = AsyncMock(return_value=followup_msg)
+    await bot.handle_request_command(other_ch_inter, media_type="tv", name="Severance")
     arr.search.assert_awaited_once_with("tv", "Severance", limit=10)
     followup_msg.delete.assert_awaited_once_with(delay=REQUEST_DISMISS_AFTER_SECONDS)
+
+    # /request remove also works outside notification_channel_id
+    remove_inter = _make_interaction(
+        user, command_name="request remove", channel_id=1111
+    )
+    await bot.handle_remove_incomplete_command(remove_inter)
+    assert (
+        "No incomplete or pending requests"
+        in remove_inter.followup.send.await_args.kwargs["content"]
+    )
 
 
 async def test_warn_missing_channel_permissions_checks_all_configured_channels(

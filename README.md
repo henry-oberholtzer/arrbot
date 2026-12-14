@@ -78,7 +78,7 @@ cp config.example.toml ~/.config/arrbot/config.toml
   - `token`: Your Discord bot token.
   - `application_id`: Your Discord application ID (numeric snowflake from the Discord Developer Portal).
   - `guild_id` *(optional)*: Discord server ID for instant guild-scoped slash command syncing (omit to sync globally).
-  - `notification_channel_id` *(optional)*: Channel ID for `/request` and `/report` commands (restricts them to this channel when set), download completion notifications, and request approval prompts.
+  - `notification_channel_id` *(optional)*: Channel ID for download completion notifications, request approval prompts, and DM notification fallbacks.
   - `alerts_channel_id` *(optional)*: Channel ID where admin alerts for user `/report` submissions are sent (also serves as the fallback channel for deletion approval requests; falls back to DMing `admin_user_ids` when unset or unreachable).
   - `deletion_request_channel_id` *(optional)*: Channel ID where admin deletion approval requests are sent (falls back to `alerts_channel_id`, then to DMing `admin_user_ids` when unset or unreachable).
   - `admin_user_ids` *(optional)*: List of Discord user IDs with admin permissions.

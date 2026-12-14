@@ -27,9 +27,6 @@ class RequestCommandsMixin(ArrBotBase):
         self, interaction: discord.Interaction, *, media_type: str, name: str
     ) -> None:
         """Search Radarr/Sonarr and present an interactive selection menu."""
-        if not await self._enforce_request_channel(interaction):
-            return
-
         query = name.strip()
         if not query:
             await _send_interaction_message(

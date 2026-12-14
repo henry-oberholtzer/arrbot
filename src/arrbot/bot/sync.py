@@ -223,9 +223,6 @@ class SyncCommandsMixin(ArrBotBase):
             )
             return
 
-        if not await self._enforce_request_channel(interaction):
-            return
-
         guild = await self._resolve_sync_guild(interaction)
         if guild is None:
             await _send_interaction_message(

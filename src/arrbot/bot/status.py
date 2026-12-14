@@ -239,15 +239,12 @@ class StatusCommandsMixin(ArrBotBase):
     async def handle_help_command(self, interaction: discord.Interaction) -> None:
         """Display commands available to the caller, omitting admin commands for non-admins."""
         caller_is_admin = is_admin(interaction.user, self.config)
-        channel_id = self.config.discord.notification_channel_id
 
         request_lines = [
             "- `/request movie <name>` — Search Radarr and request a movie",
             "- `/request tv <name>` — Search Sonarr and request a TV series",
             "- `/request remove` — Cancel and remove an incomplete or pending request",
         ]
-        if channel_id is not None:
-            request_lines.append(f"  - *(Use `/request` commands in <#{channel_id}>)*")
 
         delete_note = (
             " *(requires admin approval)*"
@@ -263,8 +260,6 @@ class StatusCommandsMixin(ArrBotBase):
             "- `/report movie <name> <issue>` — Report an issue with a movie in Radarr",
             "- `/report tv <name> <issue>` — Report an issue with a TV series in Sonarr",
         ]
-        if channel_id is not None:
-            report_lines.append(f"  - *(Use `/report` commands in <#{channel_id}>)*")
 
         info_lines = [
             "- `/status` — View active downloads, completed media, and your quota",

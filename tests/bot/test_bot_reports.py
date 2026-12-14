@@ -21,18 +21,22 @@ from arrbot.views import (
 from .helpers import _make_interaction, _make_user
 
 
-async def test_report_enforces_notification_channel(make_bot) -> None:
+async def test_report_allowed_from_any_channel(make_bot) -> None:
     bot, arr, _, _ = await make_bot(
         notification_channel_id=8888, alerts_channel_id=7777
     )
+    arr.list_library.return_value = []
     user = _make_user(201, "alice")
-    wrong_channel = _make_interaction(user, command_name="report", channel_id=1234)
+    other_channel = _make_interaction(user, command_name="report", channel_id=1234)
 
     await bot.handle_report_command(
-        wrong_channel, media_type="movie", name="Inception", issue="No subtitles"
+        other_channel, media_type="movie", name="Inception", issue="No subtitles"
     )
-    arr.list_library.assert_not_awaited()
-    assert "<#8888>" in wrong_channel.response.send_message.await_args.kwargs["content"]
+    arr.list_library.assert_awaited_once_with("movie")
+    assert (
+        "No movie in your library"
+        in other_channel.followup.send.await_args.kwargs["content"]
+    )
 
 
 async def test_report_single_match_dispatches_alert_and_persists_message(

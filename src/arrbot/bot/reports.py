@@ -34,9 +34,6 @@ class ReportCommandsMixin(ArrBotBase):
         issue: str,
     ) -> None:
         """Search the Radarr/Sonarr library and submit an issue report to admins."""
-        if not await self._enforce_request_channel(interaction):
-            return
-
         query = name.strip()
         if not query:
             await _send_interaction_message(

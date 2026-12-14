@@ -106,9 +106,9 @@ Notes:
 ### Bot & Slash Commands (`src/arrbot/bot/`)
 - `ArrBot(commands.Bot)` (`bot/__init__.py`, composed from `base.py`, `commands.py`, `requests.py`, `request_removal.py`, `deletion.py`, `status.py`, `sync.py`, `reports.py`) wires together `Database`, `ArrService`, `QuotaService`, `ApprovalWorkflow`, and `DownloadPoller`. Accepts injected `db`, `arr`, `approval_dispatcher`, and `intents` for unit testing.
 - Registered slash commands:
-  - `/request movie <name>`, `/request tv <name>`, `/request remove`, `/request sync movie` (admin-only), `/request sync tv` (admin-only) (all restricted to `notification_channel_id` when configured via `_enforce_request_channel`)
+  - `/request movie <name>`, `/request tv <name>`, `/request remove`, `/request sync movie` (admin-only), `/request sync tv` (admin-only)
   - `/delete movie <name>`, `/delete tv <name>`
-  - `/report movie <name> <issue>`, `/report tv <name> <issue>` (restricted to `notification_channel_id` when configured; alerts `alerts_channel_id` with admin mentions or falls back to admin DMs)
+  - `/report movie <name> <issue>`, `/report tv <name> <issue>` (alerts `alerts_channel_id` with admin mentions or falls back to admin DMs)
   - `/resolve <report_id> [note]` (admin-only; updates the alert embed and notifies the reporter via DM with `notification_channel_id` fallback)
   - `/status`
   - `/help` (omits admin commands for non-admins)

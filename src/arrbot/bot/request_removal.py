@@ -296,9 +296,6 @@ class RequestRemovalMixin(ArrBotBase):
         self, interaction: discord.Interaction
     ) -> None:
         """Allow users (or admins) to cancel/remove incomplete requests."""
-        if not await self._enforce_request_channel(interaction):
-            return
-
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
 

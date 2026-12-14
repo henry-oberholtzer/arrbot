@@ -7,7 +7,7 @@ token = "YOUR_DISCORD_BOT_TOKEN"
 application_id = 123456789012345678
 # Optional: restrict slash command sync to a single guild for instant updates
 guild_id = 123456789012345678
-# Optional: channel for requests, download completion notifications, and request approval prompts
+# Optional: channel for download completion notifications, request approval prompts, and DM fallbacks
 notification_channel_id = 123456789012345678
 # Optional: channel for user-submitted /report alerts (falls back to admin DMs if omitted)
 # alerts_channel_id = 123456789012345678
