@@ -12,7 +12,7 @@ def register_bot_commands(bot: Any) -> None:
     """Register slash command groups, commands, and global error handler on ``bot.tree``."""
     request_group = app_commands.Group(
         name="request",
-        description="Request TV shows or movies, or remove incomplete requests",
+        description="Request TV shows or movies",
     )
 
     @request_group.command(name="tv", description="Request a TV series on Sonarr")
@@ -24,13 +24,6 @@ def register_bot_commands(bot: Any) -> None:
     @app_commands.describe(name="Movie title to search for")
     async def request_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="movie", name=name)
-
-    @request_group.command(
-        name="remove",
-        description="Remove one of your incomplete or pending requests",
-    )
-    async def request_remove(interaction: discord.Interaction) -> None:
-        await bot.handle_remove_incomplete_command(interaction)
 
     sync_group = app_commands.Group(
         name="sync",
@@ -54,16 +47,22 @@ def register_bot_commands(bot: Any) -> None:
 
     delete_group = app_commands.Group(
         name="delete",
-        description="Delete a TV series or movie from Sonarr/Radarr",
+        description="Delete requested media or cancel pending requests",
     )
 
-    @delete_group.command(name="tv", description="Delete a TV series from Sonarr")
-    @app_commands.describe(name="TV series title in Sonarr library")
+    @delete_group.command(
+        name="tv",
+        description="Delete a requested TV series/season or cancel a pending TV request",
+    )
+    @app_commands.describe(name="TV series title to search in your requests")
     async def delete_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="tv", name=name)
 
-    @delete_group.command(name="movie", description="Delete a movie from Radarr")
-    @app_commands.describe(name="Movie title in Radarr library")
+    @delete_group.command(
+        name="movie",
+        description="Delete a requested movie or cancel a pending movie request",
+    )
+    @app_commands.describe(name="Movie title to search in your requests")
     async def delete_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="movie", name=name)
 

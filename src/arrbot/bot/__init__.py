@@ -11,6 +11,7 @@ from arrbot.bot.constants import (
     build_invite_url,
 )
 from arrbot.bot.deletion import DeleteCommandsMixin
+from arrbot.bot.deletion_helpers import DeletionHelpersMixin
 from arrbot.bot.messaging import (
     _build_description_embeds,
     _build_requests_embeds,
@@ -19,7 +20,6 @@ from arrbot.bot.messaging import (
     _send_interaction_message,
 )
 from arrbot.bot.reports import ReportCommandsMixin
-from arrbot.bot.request_removal import RequestRemovalMixin
 from arrbot.bot.requests import RequestCommandsMixin
 from arrbot.bot.status import StatusCommandsMixin
 from arrbot.bot.sync import SyncCommandsMixin
@@ -27,7 +27,7 @@ from arrbot.bot.sync import SyncCommandsMixin
 
 class ArrBot(
     RequestCommandsMixin,
-    RequestRemovalMixin,
+    DeletionHelpersMixin,
     DeleteCommandsMixin,
     StatusCommandsMixin,
     SyncCommandsMixin,

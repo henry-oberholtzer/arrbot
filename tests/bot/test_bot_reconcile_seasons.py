@@ -304,7 +304,20 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
         season_number=2,
     )
     cancel_inter = _make_interaction(user)
-    await bot._on_incomplete_request_selected(cancel_inter, s2_req)
+    await bot._on_delete_confirmed(
+        cancel_inter,
+        LibraryItem(
+            media_type="tv",
+            arr_id=15,
+            external_id=371980,
+            title="Severance",
+            year=2022,
+            size_on_disk_gb=0.0,
+            monitored=True,
+            has_file=False,
+        ),
+        season=SeasonSelection(season_number=2),
+    )
     arr.remove_from_queue.assert_awaited_once_with("tv", 701, remove_from_client=True)
     arr.unmonitor_series_season.assert_awaited_once_with(
         15, SeasonSelection(season_number=2)

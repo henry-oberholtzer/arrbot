@@ -96,13 +96,13 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
     assert "### Admin Commands" not in content
     assert "- `/request movie <name>`" in content
     assert "- `/request tv <name>`" in content
-    assert "- `/request remove`" in content
+    assert "/request remove" not in content
     assert "<#8888>" not in content
     assert "- `/delete movie <name>`" in content
     assert "- `/delete tv <name>`" in content
     assert "- `/report movie <name> <issue>`" in content
     assert "- `/report tv <name> <issue>`" in content
-    assert "requires admin approval" in content
+    assert "downloaded media requires admin approval" in content
     assert "- `/status`" in content
     assert "- `/requests me [status]`" in content
     assert "- `/help`" in content

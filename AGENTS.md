@@ -104,10 +104,10 @@ Notes:
 - External API errors (`PyarrError`, `httpx.HTTPError`, `ValueError`, `TypeError`, `KeyError`) are caught in `_call()`, logged via `log_api_error()`, and raised as `ArrServiceError` (or `DuplicateMediaError` for duplicates).
 
 ### Bot & Slash Commands (`src/arrbot/bot/`)
-- `ArrBot(commands.Bot)` (`bot/__init__.py`, composed from `base.py`, `commands.py`, `requests.py`, `request_removal.py`, `deletion.py`, `status.py`, `sync.py`, `reports.py`) wires together `Database`, `ArrService`, `QuotaService`, `ApprovalWorkflow`, and `DownloadPoller`. Accepts injected `db`, `arr`, `approval_dispatcher`, and `intents` for unit testing.
+- `ArrBot(commands.Bot)` (`bot/__init__.py`, composed from `base.py`, `commands.py`, `requests.py`, `deletion.py`, `deletion_helpers.py`, `status.py`, `sync.py`, `reports.py`) wires together `Database`, `ArrService`, `QuotaService`, `ApprovalWorkflow`, and `DownloadPoller`. Accepts injected `db`, `arr`, `approval_dispatcher`, and `intents` for unit testing.
 - Registered slash commands:
-  - `/request movie <name>`, `/request tv <name>`, `/request remove`, `/request sync movie` (admin-only), `/request sync tv` (admin-only)
-  - `/delete movie <name>`, `/delete tv <name>`
+  - `/request movie <name>`, `/request tv <name>`, `/request sync movie` (admin-only), `/request sync tv` (admin-only)
+  - `/delete movie <name>`, `/delete tv <name>` (services both downloaded media and pending requests; constrained to the caller's own requests for non-admins, while admins can delete/cancel any user's requests or unclaimed library items)
   - `/report movie <name> <issue>`, `/report tv <name> <issue>` (alerts `admin_channel_id` with admin mentions or falls back to admin DMs)
   - `/resolve <report_id> [note]` (admin-only; updates the alert embed and notifies the reporter via DM with `notification_channel_id` fallback)
   - `/status`

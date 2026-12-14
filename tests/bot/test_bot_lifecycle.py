@@ -48,7 +48,7 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
     del_sub = {c.name for c in top_level["delete"].commands}  # type: ignore[attr-defined]
     rep_sub = {c.name for c in top_level["report"].commands}  # type: ignore[attr-defined]
     reqs_sub = {c.name for c in top_level["requests"].commands}  # type: ignore[attr-defined]
-    assert req_sub == {"tv", "movie", "remove", "sync"}
+    assert req_sub == {"tv", "movie", "sync"}
     sync_group = {c.name: c for c in top_level["request"].commands}["sync"]  # type: ignore[attr-defined]
     assert {c.name for c in sync_group.commands} == {"tv", "movie"}
     assert del_sub == {"tv", "movie"}
@@ -198,14 +198,12 @@ async def test_request_commands_allowed_in_any_channel_when_notification_channel
     arr.search.assert_awaited_once_with("tv", "Severance", limit=10)
     followup_msg.delete.assert_awaited_once_with(delay=REQUEST_DISMISS_AFTER_SECONDS)
 
-    # /request remove also works outside notification_channel_id
-    remove_inter = _make_interaction(
-        user, command_name="request remove", channel_id=1111
-    )
-    await bot.handle_remove_incomplete_command(remove_inter)
+    # /delete also works outside notification_channel_id
+    delete_inter = _make_interaction(user, command_name="delete tv", channel_id=1111)
+    await bot.handle_delete_command(delete_inter, media_type="tv", name="Severance")
     assert (
-        "No incomplete or pending requests"
-        in remove_inter.followup.send.await_args.kwargs["content"]
+        "No active or pending tv in your requests"
+        in delete_inter.followup.send.await_args.kwargs["content"]
     )
 
 

@@ -243,17 +243,16 @@ class StatusCommandsMixin(ArrBotBase):
         request_lines = [
             "- `/request movie <name>` — Search Radarr and request a movie",
             "- `/request tv <name>` — Search Sonarr and request a TV series",
-            "- `/request remove` — Cancel and remove an incomplete or pending request",
         ]
 
         delete_note = (
-            " *(requires admin approval)*"
+            " *(downloaded media requires admin approval)*"
             if self.config.approvals.require_for_deletions and not caller_is_admin
             else ""
         )
         delete_lines = [
-            f"- `/delete movie <name>` — Delete a movie from Radarr{delete_note}",
-            f"- `/delete tv <name>` — Delete a TV series from Sonarr{delete_note}",
+            f"- `/delete movie <name>` — Delete one of your requested movies or cancel a pending request{delete_note}",
+            f"- `/delete tv <name>` — Delete one of your requested TV shows/seasons or cancel a pending request{delete_note}",
         ]
 
         report_lines = [
@@ -282,7 +281,7 @@ class StatusCommandsMixin(ArrBotBase):
                         "- `/requests users [user] [all_time]` — View per-user request counts and GB totals",
                         "- `/request sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
                         "- `/request sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
-                        "- `/request remove` — Can also cancel other users' incomplete requests",
+                        "- `/delete movie|tv <name>` — Can also delete or cancel other users' requests and unclaimed library items",
                         "- `/resolve <report_id> [note]` — Resolve an open media issue report",
                     ],
                 )

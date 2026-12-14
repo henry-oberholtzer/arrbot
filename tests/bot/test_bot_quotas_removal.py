@@ -15,13 +15,14 @@ from arrbot.db import (
     RequestStatus,
 )
 from arrbot.views import (
-    IncompleteRequestSelectView,
+    DeleteConfirmView,
+    DeleteTarget,
 )
 
 from .helpers import _make_interaction, _make_user
 
 
-async def test_remove_incomplete_command_cancels_queue_db_and_approval(
+async def test_delete_cancels_pending_request_queue_db_and_approval(
     make_bot,
 ) -> None:
     bot, arr, db, _ = await make_bot()
@@ -33,14 +34,6 @@ async def test_remove_incomplete_command_cancels_queue_db_and_approval(
         external_id=555,
         arr_id=88,
         status=RequestStatus.PENDING_APPROVAL,
-    )
-    await db.create_request(
-        user_id=201,
-        username="alice",
-        media_type="movie",
-        title="Done Flick",
-        external_id=556,
-        status=RequestStatus.COMPLETED,
     )
     approval = await db.create_approval(
         action_type=ApprovalActionType.REQUEST,
@@ -67,15 +60,16 @@ async def test_remove_incomplete_command_cancels_queue_db_and_approval(
     )
 
     user = _make_user(201, "alice")
-    inter = _make_interaction(user, command_name="request remove")
-    await bot.handle_remove_incomplete_command(inter)
+    inter = _make_interaction(user, command_name="delete movie")
+    await bot.handle_delete_command(inter, media_type="movie", name="Pending")
 
-    view: IncompleteRequestSelectView = inter.followup.send.await_args.kwargs["view"]
-    assert [r.id for r in view.requests] == [req_incomplete.id]
+    view: DeleteConfirmView = inter.followup.send.await_args.kwargs["view"]
+    assert isinstance(view.selected_item, DeleteTarget)
+    assert view.selected_item.is_pending is True
+    assert view.select.options[0].label == "Pending Flick [Pending]"
 
-    pick_inter = _make_interaction(user)
-    view.select._values = [str(req_incomplete.id)]
-    await view.select.callback(pick_inter)
+    confirm_inter = _make_interaction(user)
+    await view.delete_button.callback(confirm_inter)
 
     arr.remove_from_queue.assert_awaited_once_with(
         "movie", 901, remove_from_client=True
@@ -106,8 +100,8 @@ async def test_max_requests_blocks_without_prompt_until_user_deletes(
         status=RequestStatus.COMPLETED,
         created_at=now - timedelta(days=1),
     )
-    # Incomplete request cancelled via /request remove does NOT satisfy deletion requirement
-    pending = await db.create_request(
+    # Incomplete request cancelled via /delete does NOT satisfy deletion requirement
+    await db.create_request(
         user_id=201,
         username="alice",
         media_type="movie",
@@ -150,8 +144,16 @@ async def test_max_requests_blocks_without_prompt_until_user_deletes(
     assert edit_kwargs["view"] is None
     arr.add_media.assert_not_awaited()
 
-    # Cancelling incomplete request via /request remove still leaves user blocked
-    await bot._on_incomplete_request_selected(_make_interaction(user), pending)
+    # Cancelling incomplete request via /delete still leaves user blocked
+    await bot._on_delete_confirmed(
+        _make_interaction(user),
+        DeleteTarget(
+            media_type="movie",
+            title="Pending Flick",
+            external_id=11,
+            is_pending=True,
+        ),
+    )
     inter_after_cancel = _make_interaction(user)
     await bot._on_request_selected(
         inter_after_cancel, media_type="movie", result=new_item

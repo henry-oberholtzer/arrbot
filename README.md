@@ -9,7 +9,7 @@ Discord bot for requesting and managing media on your "arr" stack.
 /request tv <name>
 /request movie <name>
 ```
-- Delete TV series (Sonarr) and movies (Radarr):
+- Delete requested TV series/seasons (Sonarr) and movies (Radarr), or cancel pending requests:
 ```
 /delete tv <name>
 /delete movie <name>
@@ -23,10 +23,6 @@ Discord bot for requesting and managing media on your "arr" stack.
 - View status of active downloads, completed media, and requests (Sonarr & Radarr):
 ```
 /status
-```
-- Remove incomplete or pending requests:
-```
-/request remove
 ```
 - Notifications for completed downloads
 - Discord Admin Approval
