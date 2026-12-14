@@ -19,9 +19,11 @@ from arrbot.arr_service import (
     MediaSearchResult,
     SeasonSelection,
     format_season_label,
+    is_deletable_library_item,
 )
 from arrbot.config import AppConfig
 from arrbot.db import (
+    DELETABLE_REQUEST_STATUSES,
     NON_QUOTA_STATUSES,
     ApprovalActionType,
     ApprovalStatus,
@@ -45,8 +47,8 @@ from arrbot.permissions import is_admin
 from arrbot.poller import DownloadPoller
 from arrbot.quotas import QuotaService
 from arrbot.views import (
-    ConfirmDeleteView,
     ConfirmRemoveOldestView,
+    DeleteConfirmView,
     IncompleteRequestSelectView,
     MediaSelectView,
     RequestConfirmView,
@@ -1190,6 +1192,8 @@ class ArrBot(commands.Bot):
         arr_id: int | None,
         size_gb: float,
         active_req: MediaRequest | None,
+        season_number: int | None = None,
+        season_mode: str | None = None,
     ) -> PendingApproval:
         """Create a deletion approval request and release owner quota if owner nominated it."""
         approval = await self.db.create_approval(
@@ -1202,16 +1206,21 @@ class ArrBot(commands.Bot):
             arr_id=arr_id,
             size_gb=size_gb,
             request_id=active_req.id if active_req else None,
+            season_number=season_number,
+            season_mode=season_mode,
         )
         if active_req is not None and active_req.user_id == interaction.user.id:
             await self.db.update_request_status(
                 active_req.id, RequestStatus.PENDING_DELETION
             )
+        display_title = self._format_title_with_season(
+            title, season_mode=season_mode, season_number=season_number
+        )
         log_media_deletion(
             user_id=interaction.user.id,
             username=str(interaction.user),
             media_type=media_type,
-            title=title,
+            title=display_title,
             external_id=external_id,
             status="pending_approval",
         )
@@ -1426,16 +1435,45 @@ class ArrBot(commands.Bot):
             delete_after=REQUEST_DISMISS_AFTER_SECONDS,
         )
 
+    @staticmethod
+    def _match_caller_request_for_deletion(
+        active_reqs: Sequence[MediaRequest],
+        user_id: int,
+        season_number: int | None,
+    ) -> MediaRequest | None:
+        """Return the caller's most relevant active request for a deletion target."""
+        owned = [r for r in active_reqs if r.user_id == user_id]
+        if not owned:
+            return None
+        if season_number is None:
+            return owned[0]
+        season_match = next(
+            (
+                r
+                for r in owned
+                if (r.season_mode == "season" and r.season_number == season_number)
+                or (
+                    r.season_mode == "future"
+                    and r.tracked_season_number == season_number
+                )
+            ),
+            None,
+        )
+        if season_match is not None:
+            return season_match
+        return next((r for r in owned if r.season_mode is None), None)
+
     async def handle_delete_command(
         self, interaction: discord.Interaction, *, media_type: str, name: str
     ) -> None:
-        """Search the existing Radarr/Sonarr library and confirm deletion."""
+        """Search the existing Radarr/Sonarr library and present deletion preview controls."""
         query = name.strip()
         if not query:
             await _send_interaction_message(
                 interaction,
                 "Please provide a non-empty title to delete.",
                 ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
@@ -1444,60 +1482,84 @@ class ArrBot(commands.Bot):
 
         library = await self.arr.list_library(media_type)
         lowered = query.lower()
-        matches = [item for item in library if lowered in item.title.lower()]
-        if not matches:
+        title_matches = [item for item in library if lowered in item.title.lower()]
+        if not title_matches:
             await _send_interaction_message(
                 interaction,
                 f"No {media_type} in your library matches **{query}**.",
                 ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
-        view = MediaSelectView(
+        matches = [item for item in title_matches if is_deletable_library_item(item)]
+        if not matches:
+            await _send_interaction_message(
+                interaction,
+                (
+                    f"No downloaded {media_type} in your library matches **{query}**. "
+                    "Pending or incomplete items cannot be deleted here — use `/request remove` to cancel an incomplete request."
+                ),
+                ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        view = DeleteConfirmView(
             requester_id=interaction.user.id,
             items=matches,
-            on_select=lambda inter, chosen: self._on_delete_selected(
-                inter,
-                item=chosen,  # type: ignore[arg-type]
+            on_submit=lambda inter, chosen, season: self._on_delete_confirmed(
+                inter, chosen, season=season
             ),
-            placeholder=f"Select a {'movie' if media_type == 'movie' else 'TV series'} to delete...",
+            placeholder=f"Other {'movie' if media_type == 'movie' else 'TV series'} options...",
         )
-        await _send_interaction_message(
+        embed = build_media_preview_embed(
+            view.selected_item, season=view.selected_season
+        )
+        sent = await _send_interaction_message(
             interaction,
-            f"Library matches for **{query}** — select one to delete:",
+            f"Library matches for **{query}** — review the selection or pick another option, then click **Delete**:",
+            embed=embed,
             view=view,
             ephemeral=True,
         )
-
-    async def _on_delete_selected(
-        self, interaction: discord.Interaction, *, item: LibraryItem
-    ) -> None:
-        """Ask for final confirmation before deleting or queueing for approval."""
-        confirm_view = ConfirmDeleteView(
-            requester_id=interaction.user.id,
-            item=item,
-            on_confirm=self._on_delete_confirmed,
-        )
-        year_suffix = f" ({item.year})" if item.year else ""
-        await _edit_or_send(
-            interaction,
-            f"Are you sure you want to delete **{item.title}{year_suffix}**?",
-            view=confirm_view,
-        )
+        if inspect.iscoroutinefunction(getattr(sent, "delete", None)):
+            view.message = sent
 
     async def _on_delete_confirmed(
-        self, interaction: discord.Interaction, item: LibraryItem
+        self,
+        interaction: discord.Interaction,
+        item: LibraryItem,
+        season: SeasonSelection | None = None,
     ) -> None:
-        """Execute deletion or queue it for admin approval."""
+        """Execute deletion (or season deletion) or queue it for admin approval."""
+        is_season_delete = (
+            item.media_type == "tv"
+            and season is not None
+            and not season.future_seasons
+            and season.season_number is not None
+        )
+        season_num = season.season_number if is_season_delete else None
+        season_mode = "season" if is_season_delete else None
+        season_info = item.get_season(season_num) if season_num is not None else None
+        size_gb = (
+            season_info.size_on_disk_gb
+            if season_info is not None
+            else item.size_on_disk_gb
+        )
+        display_title = self._format_title_with_season(
+            item.title,
+            season=season if is_season_delete else None,
+        )
+
         needs_approval = self.config.approvals.require_for_deletions and not is_admin(
             interaction.user, self.config
         )
         active_reqs = await self.db.find_active_requests(
             media_type=item.media_type, external_id=item.external_id
         )
-        caller_req = next(
-            (r for r in active_reqs if r.user_id == interaction.user.id),
-            None,
+        caller_req = self._match_caller_request_for_deletion(
+            active_reqs, interaction.user.id, season_num
         )
 
         if needs_approval:
@@ -1507,42 +1569,69 @@ class ArrBot(commands.Bot):
                 title=item.title,
                 external_id=item.external_id,
                 arr_id=item.arr_id,
-                size_gb=item.size_on_disk_gb,
+                size_gb=size_gb,
                 active_req=caller_req,
+                season_number=season_num,
+                season_mode=season_mode,
             )
             await _edit_or_send(
                 interaction,
-                f"Deletion of **{item.title}** has been submitted for admin approval (#{approval.id}).",
+                f"Deletion of **{display_title}** has been submitted for admin approval (#{approval.id}).",
+                embed=None,
                 view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
-        await self.arr.delete_media(item.media_type, item.arr_id, delete_files=True)
-        await self.db.update_active_requests_status(
-            media_type=item.media_type,
-            external_id=item.external_id,
-            status=RequestStatus.DELETED,
-            from_statuses=(
-                RequestStatus.APPROVED,
-                RequestStatus.PENDING,
-                RequestStatus.DOWNLOADING,
-                RequestStatus.COMPLETED,
-                RequestStatus.PENDING_DELETION,
-            ),
-        )
+        if season_num is not None:
+            series_deleted = await self.arr.delete_series_season(
+                item.arr_id, season_num
+            )
+            if series_deleted:
+                await self.db.update_active_requests_status(
+                    media_type=item.media_type,
+                    external_id=item.external_id,
+                    status=RequestStatus.DELETED,
+                    from_statuses=DELETABLE_REQUEST_STATUSES,
+                )
+                reply = (
+                    f"Deleted **{display_title}** and removed **{item.title}** "
+                    "from Sonarr (no remaining seasons)."
+                )
+            else:
+                await self.db.mark_season_requests_deleted(
+                    media_type=item.media_type,
+                    external_id=item.external_id,
+                    season_number=season_num,
+                )
+                reply = f"Deleted **{display_title}** from Sonarr."
+        else:
+            await self.arr.delete_media(item.media_type, item.arr_id, delete_files=True)
+            await self.db.update_active_requests_status(
+                media_type=item.media_type,
+                external_id=item.external_id,
+                status=RequestStatus.DELETED,
+                from_statuses=DELETABLE_REQUEST_STATUSES,
+            )
+            reply = (
+                f"Deleted **{display_title}** from "
+                f"{'Radarr' if item.media_type == 'movie' else 'Sonarr'}."
+            )
+
         log_media_deletion(
             user_id=interaction.user.id,
             username=str(interaction.user),
             media_type=item.media_type,
-            title=item.title,
+            title=display_title,
             external_id=item.external_id,
             status="deleted",
         )
         await _edit_or_send(
             interaction,
-            f"Deleted **{item.title}** from "
-            f"{'Radarr' if item.media_type == 'movie' else 'Sonarr'}.",
+            reply,
+            embed=None,
             view=None,
+            delete_after=REQUEST_DISMISS_AFTER_SECONDS,
         )
 
     async def handle_status_command(self, interaction: discord.Interaction) -> None:
@@ -2282,32 +2371,34 @@ class ArrBot(commands.Bot):
                 interaction,
                 f"No {media_type} in your library matches **{query}**.",
                 ephemeral=True,
-            )
-            return
-
-        if len(matches) == 1:
-            await self._submit_report(
-                interaction, item=matches[0], issue=cleaned_issue, from_component=False
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
             return
 
         view = MediaSelectView(
             requester_id=interaction.user.id,
             items=matches,
-            on_select=lambda inter, chosen: self._submit_report(
+            on_select=lambda inter, chosen, season: self._submit_report(
                 inter,
-                item=chosen,  # type: ignore[arg-type]
+                item=chosen,
                 issue=cleaned_issue,
+                season=season,
                 from_component=True,
             ),
-            placeholder=f"Select a {'movie' if media_type == 'movie' else 'TV series'} to report...",
+            placeholder=f"Other {'movie' if media_type == 'movie' else 'TV series'} options...",
         )
-        await _send_interaction_message(
+        embed = build_media_preview_embed(
+            view.selected_item, season=view.selected_season
+        )
+        sent = await _send_interaction_message(
             interaction,
-            f"Library matches for **{query}** — select one to report:",
+            f"Library matches for **{query}** — review the selection or pick another option, then click **Submit**:",
+            embed=embed,
             view=view,
             ephemeral=True,
         )
+        if inspect.iscoroutinefunction(getattr(sent, "delete", None)):
+            view.message = sent
 
     async def _submit_report(
         self,
@@ -2315,10 +2406,23 @@ class ArrBot(commands.Bot):
         *,
         item: LibraryItem,
         issue: str,
-        from_component: bool,
+        season: SeasonSelection | None = None,
+        from_component: bool = True,
     ) -> None:
         """Persist a media report, alert admins, and confirm submission to the user."""
         reporter_name = getattr(interaction.user, "name", None) or str(interaction.user)
+        is_season_report = (
+            item.media_type == "tv"
+            and season is not None
+            and not season.future_seasons
+            and season.season_number is not None
+        )
+        season_mode = "season" if is_season_report else None
+        season_number = season.season_number if is_season_report else None
+        display_title = self._format_title_with_season(
+            item.title,
+            season=season if is_season_report else None,
+        )
         report = await self.db.create_report(
             reporter_id=interaction.user.id,
             reporter_name=reporter_name,
@@ -2327,13 +2431,15 @@ class ArrBot(commands.Bot):
             external_id=item.external_id,
             arr_id=item.arr_id,
             issue=issue,
+            season_number=season_number,
+            season_mode=season_mode,
         )
         log_media_report(
             report_id=report.id,
             user_id=interaction.user.id,
             username=reporter_name,
             media_type=report.media_type,
-            title=report.title,
+            title=display_title,
             status=ReportStatus.OPEN.value,
             external_id=report.external_id,
             logger=self._log,
@@ -2341,13 +2447,24 @@ class ArrBot(commands.Bot):
         await self._dispatch_report_alert(report)
 
         confirmation = (
-            f"Report **#{report.id}** submitted for **{item.title}**. "
+            f"Report **#{report.id}** submitted for **{display_title}**. "
             "Admins have been notified."
         )
         if from_component:
-            await _edit_or_send(interaction, confirmation, view=None)
+            await _edit_or_send(
+                interaction,
+                confirmation,
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
         else:
-            await _send_interaction_message(interaction, confirmation, ephemeral=True)
+            await _send_interaction_message(
+                interaction,
+                confirmation,
+                ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
 
     def _build_admin_mentions(self) -> str:
         """Build Discord mention string preferring admin roles over individual admin IDs."""
@@ -2465,12 +2582,17 @@ class ArrBot(commands.Bot):
 
         assert resolved is not None
         resolver_name = getattr(interaction.user, "name", None) or str(interaction.user)
+        resolved_display = self._format_title_with_season(
+            resolved.title,
+            season_mode=resolved.season_mode,
+            season_number=resolved.season_number,
+        )
         log_media_report(
             report_id=resolved.id,
             user_id=interaction.user.id,
             username=resolver_name,
             media_type=resolved.media_type,
-            title=resolved.title,
+            title=resolved_display,
             status=ReportStatus.RESOLVED.value,
             external_id=resolved.external_id,
             logger=self._log,
@@ -2497,7 +2619,7 @@ class ArrBot(commands.Bot):
                     )
 
         reporter_msg = (
-            f"Your report **#{resolved.id}** for **{resolved.title}** has been resolved."
+            f"Your report **#{resolved.id}** for **{resolved_display}** has been resolved."
             f"\nOriginal issue: {_truncate(resolved.issue, 800)}"
         )
         if resolved.resolution_note:
@@ -2518,6 +2640,6 @@ class ArrBot(commands.Bot):
         )
         await _send_interaction_message(
             interaction,
-            f"Resolved report **#{resolved.id}** for **{resolved.title}**.{note_suffix}{delivery_suffix}",
+            f"Resolved report **#{resolved.id}** for **{resolved_display}**.{note_suffix}{delivery_suffix}",
             ephemeral=True,
         )

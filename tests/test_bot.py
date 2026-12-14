@@ -38,8 +38,8 @@ from arrbot.db import (
 )
 from arrbot.permissions import is_admin
 from arrbot.views import (
-    ConfirmDeleteView,
     ConfirmRemoveOldestView,
+    DeleteConfirmView,
     IncompleteRequestSelectView,
     MediaSelectView,
     RequestConfirmView,
@@ -159,6 +159,7 @@ def _make_mock_arr() -> SimpleNamespace:
         list_library=AsyncMock(return_value=[]),
         find_in_library=AsyncMock(return_value=None),
         delete_media=AsyncMock(),
+        delete_series_season=AsyncMock(return_value=False),
         get_status_overview=AsyncMock(
             return_value=StatusOverview(incomplete=[], completed=[])
         ),
@@ -699,24 +700,25 @@ async def test_delete_flow_confirm_and_approval_routing(make_bot) -> None:
     del_inter = _make_interaction(regular, command_name="delete movie")
     await bot.handle_delete_command(del_inter, media_type="movie", name="incep")
 
-    select_view: MediaSelectView = del_inter.followup.send.await_args.kwargs["view"]
-    pick_inter = _make_interaction(regular)
-    select_view.select._values = ["0"]
-    await select_view.select.callback(pick_inter)
-
-    confirm_view: ConfirmDeleteView = (
-        pick_inter.response.edit_message.await_args.kwargs["view"]
+    delete_view: DeleteConfirmView = del_inter.followup.send.await_args.kwargs["view"]
+    assert isinstance(delete_view, DeleteConfirmView)
+    assert delete_view.season_select is None
+    assert (
+        del_inter.followup.send.await_args.kwargs["embed"].title == "Inception (2010)"
     )
-    assert isinstance(confirm_view, ConfirmDeleteView)
 
     confirm_inter = _make_interaction(regular)
-    await confirm_view.confirm_button.callback(confirm_inter)
+    await delete_view.delete_button.callback(confirm_inter)
 
     arr.delete_media.assert_not_awaited()
     dispatcher.assert_awaited_once()
     pending = await db.list_pending_approvals(action_type=ApprovalActionType.DELETE)
     assert len(pending) == 1
     assert pending[0].arr_id == 44
+    assert (
+        confirm_inter.response.edit_message.await_args.kwargs["delete_after"]
+        == REQUEST_DISMISS_AFTER_SECONDS
+    )
 
     # Admin executes deletion immediately and updates active request status
     req = await db.create_request(
@@ -736,6 +738,145 @@ async def test_delete_flow_confirm_and_approval_routing(make_bot) -> None:
     updated_req = await db.get_request(req.id)
     assert updated_req is not None
     assert updated_req.status == RequestStatus.DELETED
+
+
+async def test_delete_excludes_pending_media_and_handles_tv_season_deletion(
+    make_bot,
+) -> None:
+    bot, arr, db, dispatcher = await make_bot(require_for_deletions=True)
+    pending_movie = LibraryItem(
+        media_type="movie",
+        arr_id=10,
+        external_id=100,
+        title="Pending Movie",
+        year=2026,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+    )
+    pending_show = LibraryItem(
+        media_type="tv",
+        arr_id=11,
+        external_id=101,
+        title="Pending Show",
+        year=2026,
+        size_on_disk_gb=0.0,
+        monitored=True,
+        has_file=False,
+        seasons=(SeasonInfo(1, True, 0, 0, 8, 0.0),),
+    )
+    ready_show = LibraryItem(
+        media_type="tv",
+        arr_id=15,
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        size_on_disk_gb=24.0,
+        monitored=True,
+        has_file=True,
+        poster_url="https://img/sev.jpg",
+        seasons=(
+            SeasonInfo(1, True, 9, 9, 9, 18.0),
+            SeasonInfo(2, True, 4, 2, 10, 6.0),
+            SeasonInfo(3, True, 0, 0, 10, 0.0),
+        ),
+        series_status="continuing",
+    )
+
+    user = _make_user(201, "alice")
+    arr.list_library.return_value = [pending_movie]
+    followup_msg = SimpleNamespace(delete=AsyncMock())
+    pending_movie_inter = _make_interaction(user, command_name="delete movie")
+    pending_movie_inter.followup.send.return_value = followup_msg
+    await bot.handle_delete_command(
+        pending_movie_inter, media_type="movie", name="Pending"
+    )
+    pending_movie_kwargs = pending_movie_inter.followup.send.await_args.kwargs
+    assert "Pending or incomplete items" in pending_movie_kwargs["content"]
+    followup_msg.delete.assert_awaited_once_with(delay=REQUEST_DISMISS_AFTER_SECONDS)
+    assert "view" not in pending_movie_kwargs
+
+    arr.list_library.return_value = [pending_show, ready_show]
+    tv_inter = _make_interaction(user, command_name="delete tv")
+    await bot.handle_delete_command(tv_inter, media_type="tv", name="e")
+
+    delete_view: DeleteConfirmView = tv_inter.followup.send.await_args.kwargs["view"]
+    assert isinstance(delete_view, DeleteConfirmView)
+    # Pending show is excluded; only ready_show appears
+    assert delete_view.items == [ready_show]
+    assert delete_view.season_select is not None
+    # Only downloaded (S1) and in-progress (S2) seasons appear; S3 (0 files) & future do not
+    assert [opt.value for opt in delete_view.season_select.options] == ["2", "1"]
+
+    # Non-admin submits Season 2 for deletion approval -> records season and Season 2 size
+    s1_req = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=15,
+        size_gb=18.0,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=1,
+    )
+    s2_req = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=15,
+        size_gb=6.0,
+        status=RequestStatus.DOWNLOADING,
+        season_mode="season",
+        season_number=2,
+    )
+    del_s2_inter = _make_interaction(user)
+    await delete_view.delete_button.callback(del_s2_inter)
+    dispatcher.assert_awaited_once()
+    pending_approvals = await db.list_pending_approvals(
+        action_type=ApprovalActionType.DELETE
+    )
+    assert len(pending_approvals) == 1
+    assert pending_approvals[0].season_mode == "season"
+    assert pending_approvals[0].season_number == 2
+    assert pending_approvals[0].size_gb == 6.0
+    assert (await db.get_request(s2_req.id)).status == RequestStatus.PENDING_DELETION  # type: ignore[union-attr]
+    assert (await db.get_request(s1_req.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
+
+    # Cancel button dismisses prompt immediately without deleting
+    tv_inter_cancel = _make_interaction(user, command_name="delete tv")
+    await bot.handle_delete_command(tv_inter_cancel, media_type="tv", name="Severance")
+    cancel_view: DeleteConfirmView = tv_inter_cancel.followup.send.await_args.kwargs[
+        "view"
+    ]
+    cancel_inter = _make_interaction(user)
+    await cancel_view.cancel_button.callback(cancel_inter)
+    cancel_inter.delete_original_response.assert_awaited_once()
+
+    # Admin deletes Season 2 -> keeps series, marks only Season 2 requests DELETED
+    admin = _make_user(100, "admin_bob")
+    arr.delete_series_season.return_value = False
+    admin_s2_inter = _make_interaction(admin)
+    await bot._on_delete_confirmed(
+        admin_s2_inter, ready_show, season=SeasonSelection(season_number=2)
+    )
+    arr.delete_series_season.assert_awaited_once_with(15, 2)
+    arr.delete_media.assert_not_awaited()
+    assert (await db.get_request(s2_req.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
+    assert (await db.get_request(s1_req.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
+
+    # Admin deletes final Season 1 -> series_deleted=True, marks remaining active requests DELETED
+    arr.delete_series_season.reset_mock()
+    arr.delete_series_season.return_value = True
+    admin_s1_inter = _make_interaction(admin)
+    await bot._on_delete_confirmed(
+        admin_s1_inter, ready_show, season=SeasonSelection(season_number=1)
+    )
+    arr.delete_series_season.assert_awaited_once_with(15, 1)
+    assert (await db.get_request(s1_req.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
 
 
 async def test_status_command_builds_embed(make_bot) -> None:
@@ -2579,6 +2720,11 @@ async def test_report_single_match_dispatches_alert_and_persists_message(
     )
 
     arr.list_library.assert_awaited_once_with("movie")
+    view: MediaSelectView = inter.followup.send.await_args.kwargs["view"]
+    assert isinstance(view, MediaSelectView)
+    submit_inter = _make_interaction(user, command_name="report", channel_id=8888)
+    await view.submit_button.callback(submit_inter)
+
     alerts_channel.send.assert_awaited_once()
     send_kwargs = alerts_channel.send.await_args.kwargs
     assert send_kwargs["content"] == "<@&500>"
@@ -2595,7 +2741,7 @@ async def test_report_single_match_dispatches_alert_and_persists_message(
     assert report.message_id == 55001
     assert report.channel_id == 7777
 
-    confirm = inter.followup.send.await_args.kwargs["content"]
+    confirm = submit_inter.response.edit_message.await_args.kwargs["content"]
     assert "#1" in confirm
     assert "Inception" in confirm
 
@@ -2680,9 +2826,10 @@ async def test_report_validation_zero_and_multiple_library_matches(make_bot) -> 
     assert isinstance(view, MediaSelectView)
 
     select_inter = _make_interaction(user, channel_id=8888)
-    select_menu = view.children[0]
-    select_menu._values = ["1"]  # type: ignore[attr-defined]
-    await select_menu.callback(select_inter)
+    view.select._values = ["1"]
+    await view.select.callback(select_inter)
+    submit_inter = _make_interaction(user, channel_id=8888)
+    await view.submit_button.callback(submit_inter)
 
     # No admin roles configured -> falls back to admin user mention
     assert alerts_channel.send.await_args.kwargs["content"] == "<@100>"
@@ -2690,7 +2837,74 @@ async def test_report_validation_zero_and_multiple_library_matches(make_bot) -> 
     assert saved is not None
     assert saved.title == "Dune Chronicles"
     assert saved.media_type == "tv"
-    assert "#1" in select_inter.response.edit_message.await_args.kwargs["content"]
+    assert "#1" in submit_inter.response.edit_message.await_args.kwargs["content"]
+
+
+async def test_report_tv_season_selection_persists_and_shows_in_alert_and_resolve(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(
+        notification_channel_id=8888,
+        alerts_channel_id=7777,
+    )
+    arr.list_library.return_value = [
+        LibraryItem(
+            media_type="tv",
+            arr_id=15,
+            external_id=371980,
+            title="Severance",
+            year=2022,
+            size_on_disk_gb=18.0,
+            monitored=True,
+            has_file=True,
+            seasons=(
+                SeasonInfo(1, True, 9, 9, 9, 18.0),
+                SeasonInfo(2, True, 2, 0, 10, 0.0),
+            ),
+        )
+    ]
+    alerts_channel = SimpleNamespace(
+        id=7777,
+        send=AsyncMock(return_value=SimpleNamespace(id=55010)),
+        fetch_message=AsyncMock(return_value=SimpleNamespace(edit=AsyncMock())),
+    )
+    bot.get_channel = MagicMock(return_value=alerts_channel)  # type: ignore[method-assign]
+
+    user = _make_user(201, "alice")
+    inter = _make_interaction(user, command_name="report tv", channel_id=8888)
+    await bot.handle_report_command(
+        inter, media_type="tv", name="Severance", issue="Missing episode 2"
+    )
+    view: MediaSelectView = inter.followup.send.await_args.kwargs["view"]
+    assert view.season_select is not None
+    view.season_select._values = ["2"]
+    await view.season_select.callback(_make_interaction(user, channel_id=8888))
+
+    submit_inter = _make_interaction(user, channel_id=8888)
+    await view.submit_button.callback(submit_inter)
+
+    saved = await db.get_report(1)
+    assert saved is not None
+    assert saved.season_mode == "season"
+    assert saved.season_number == 2
+    assert (
+        "Severance (Season 2)"
+        in submit_inter.response.edit_message.await_args.kwargs["content"]
+    )
+    alert_embed: discord.Embed = alerts_channel.send.await_args.kwargs["embed"]
+    fields = {f.name: f.value for f in alert_embed.fields}
+    assert fields["Season"] == "Season 2"
+
+    reporter_user = SimpleNamespace(id=201, send=AsyncMock())
+    bot.get_user = MagicMock(return_value=reporter_user)  # type: ignore[method-assign]
+    admin = _make_user(100, "admin_user")
+    resolve_inter = _make_interaction(admin, command_name="resolve")
+    await bot.handle_resolve_command(resolve_inter, report_id=saved.id)
+    assert "Severance (Season 2)" in reporter_user.send.await_args.args[0]
+    assert (
+        "Severance (Season 2)"
+        in resolve_inter.followup.send.await_args.kwargs["content"]
+    )
 
 
 async def test_report_alert_falls_back_to_admin_dm_when_channel_unavailable(
@@ -2730,6 +2944,8 @@ async def test_report_alert_falls_back_to_admin_dm_when_channel_unavailable(
     await bot.handle_report_command(
         inter, media_type="movie", name="Inception", issue="Stutters at 45m"
     )
+    view: MediaSelectView = inter.followup.send.await_args.kwargs["view"]
+    await view.submit_button.callback(_make_interaction(user, channel_id=8888))
 
     failing_channel.send.assert_awaited_once()
     admin_user.send.assert_awaited_once()
