@@ -93,6 +93,24 @@ def format_season_label(
     return None
 
 
+def format_deletion_notification(
+    title: str,
+    *,
+    season_mode: str | None = None,
+    season_number: int | None = None,
+    season: SeasonSelection | None = None,
+) -> str:
+    """Format a channel broadcast message for a deleted movie, series, or season."""
+    label = (
+        season.label
+        if season is not None
+        else format_season_label(season_mode, season_number)
+    )
+    if label:
+        return f"**{title}** ({label}) has been deleted."
+    return f"**{title}** has been deleted."
+
+
 @dataclass(frozen=True, slots=True)
 class MediaSearchResult:
     """Normalized movie or TV series search result for Discord display."""

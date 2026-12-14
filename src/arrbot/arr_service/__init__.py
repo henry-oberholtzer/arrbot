@@ -13,6 +13,7 @@ from arrbot.arr_service.models import (
     SeasonInfo,
     SeasonSelection,
     StatusOverview,
+    format_deletion_notification,
     format_season_label,
     is_deletable_library_item,
 )
@@ -41,6 +42,7 @@ __all__ = [
     "SeasonSelection",
     "StatusOverview",
     "build_external_media_url",
+    "format_deletion_notification",
     "format_season_label",
     "is_deletable_library_item",
     "is_http_url",

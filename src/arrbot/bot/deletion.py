@@ -12,6 +12,7 @@ from arrbot.arr_service import (
     LibraryItem,
     SeasonInfo,
     SeasonSelection,
+    format_deletion_notification,
 )
 from arrbot.bot.base import ArrBotBase
 from arrbot.bot.constants import (
@@ -25,6 +26,7 @@ from arrbot.db import (
     MediaRequest,
     RequestStatus,
 )
+from arrbot.discord_notify import send_notification_channel
 from arrbot.logger import log_api_error, log_media_deletion, log_media_request
 from arrbot.permissions import is_admin
 from arrbot.views import (
@@ -723,4 +725,12 @@ class DeleteCommandsMixin(ArrBotBase):
             embed=None,
             view=None,
             delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+        )
+        await send_notification_channel(
+            self,
+            self.config,
+            format_deletion_notification(
+                item.title,
+                season=season if is_season_delete else None,
+            ),
         )

@@ -71,8 +71,10 @@ async def test_approve_delete_and_dm_failure_channel_fallback(tmp_path: Path) ->
         updated_req = await db.get_request(req.id)
         assert updated_req is not None
         assert updated_req.status == RequestStatus.DELETED
-        channel.send.assert_awaited_once()
-        assert "<@201>" in channel.send.await_args.args[0]
+        assert channel.send.await_count == 2
+        sent_messages = [call.args[0] for call in channel.send.await_args_list]
+        assert any("<@201>" in msg for msg in sent_messages)
+        assert "**Dark** has been deleted." in sent_messages
     finally:
         await db.close()
 
@@ -312,17 +314,18 @@ async def test_approve_tv_season_request_on_existing_and_new_series(
 
 
 async def test_approve_tv_season_delete_partial_and_full_series(tmp_path: Path) -> None:
-    cfg = _make_config(tmp_path)
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
     db = Database(cfg.database.path)
     await db.initialize()
     try:
         arr = _make_mock_arr()
         requester = _make_user(201, "alice")
+        notif_ch = SimpleNamespace(id=8888, send=AsyncMock())
         bot = SimpleNamespace(
             add_view=MagicMock(),
             get_user=MagicMock(return_value=requester),
             fetch_user=AsyncMock(return_value=requester),
-            get_channel=MagicMock(return_value=None),
+            get_channel=MagicMock(return_value=notif_ch),
         )
         workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
@@ -372,9 +375,13 @@ async def test_approve_tv_season_delete_partial_and_full_series(tmp_path: Path) 
         assert (await db.get_request(req_s2.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
         assert (await db.get_request(req_s1.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
         assert "Severance (Season 2)" in requester.send.await_args.args[0]
+        notif_ch.send.assert_awaited_once_with(
+            "**Severance** (Season 2) has been deleted."
+        )
 
         # Full series delete when deleting final season (Season 1)
         arr.delete_series_season.reset_mock()
+        notif_ch.send.reset_mock()
         arr.delete_series_season.return_value = True
         app_s1 = await db.create_approval(
             action_type=ApprovalActionType.DELETE,
@@ -395,5 +402,26 @@ async def test_approve_tv_season_delete_partial_and_full_series(tmp_path: Path) 
         arr.delete_series_season.assert_awaited_once_with(15, 1)
         assert (await db.get_request(req_s1.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
         assert "removed **Severance** from Sonarr" in requester.send.await_args.args[0]
+        notif_ch.send.assert_awaited_once_with(
+            "**Severance** (Season 1) has been deleted."
+        )
+
+        # Failed deletion execution does NOT post to notification channel
+        notif_ch.send.reset_mock()
+        arr.find_in_library.return_value = None
+        app_missing = await db.create_approval(
+            action_type=ApprovalActionType.DELETE,
+            requester_id=201,
+            requester_name="alice",
+            media_type="movie",
+            title="Ghost Movie",
+            external_id=55555,
+            arr_id=None,
+        )
+        view_missing = ApprovalView(approval_id=app_missing.id, workflow=workflow)
+        await view_missing.approve_button.callback(
+            _make_interaction(_make_user(100, "admin"))
+        )
+        notif_ch.send.assert_not_awaited()
     finally:
         await db.close()

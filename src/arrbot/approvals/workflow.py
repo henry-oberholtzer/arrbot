@@ -16,6 +16,7 @@ from arrbot.arr_service import (
     ArrService,
     ArrServiceError,
     SeasonSelection,
+    format_deletion_notification,
     format_season_label,
 )
 from arrbot.config import AppConfig
@@ -27,7 +28,12 @@ from arrbot.db import (
     PendingApproval,
     RequestStatus,
 )
-from arrbot.discord_notify import notify_user, resolve_channel, resolve_user
+from arrbot.discord_notify import (
+    notify_user,
+    resolve_channel,
+    resolve_user,
+    send_notification_channel,
+)
 from arrbot.logger import get_logger, log_api_error, log_approval_decision
 from arrbot.permissions import is_admin
 
@@ -252,6 +258,7 @@ class ApprovalWorkflow:
         display_title = (
             f"{resolved.title} ({season_label})" if season_label else resolved.title
         )
+        succeeded = False
         if decision == ApprovalStatus.APPROVED:
             succeeded, outcome_note = await self._execute_approved_action(resolved)
             action_word = "approved" if succeeded else "approved, but execution failed"
@@ -287,3 +294,17 @@ class ApprovalWorkflow:
             content=None, embed=updated_embed, view=view
         )
         await self._notify_requester(resolved, user_message)
+        if (
+            decision == ApprovalStatus.APPROVED
+            and resolved.action_type == ApprovalActionType.DELETE
+            and succeeded
+        ):
+            await send_notification_channel(
+                self.bot,
+                self.config,
+                format_deletion_notification(
+                    resolved.title,
+                    season_mode=resolved.season_mode,
+                    season_number=resolved.season_number,
+                ),
+            )

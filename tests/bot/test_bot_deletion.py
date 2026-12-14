@@ -403,3 +403,106 @@ async def test_delete_approval_routes_to_admin_channel_end_to_end(
     assert len(pending) == 1
     assert pending[0].channel_id == 7777
     assert pending[0].message_id == 9101
+
+
+async def test_direct_deletions_post_to_notification_channel_only_when_media_deleted(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(
+        notification_channel_id=8888,
+        require_for_deletions=False,
+    )
+    notif_ch = SimpleNamespace(id=8888, send=AsyncMock())
+    bot.get_channel = MagicMock(return_value=notif_ch)  # type: ignore[method-assign]
+
+    movie = LibraryItem(
+        media_type="movie",
+        arr_id=44,
+        external_id=27205,
+        title="Inception",
+        year=2010,
+        size_on_disk_gb=12.0,
+        monitored=True,
+        has_file=True,
+    )
+    show = LibraryItem(
+        media_type="tv",
+        arr_id=15,
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        size_on_disk_gb=18.0,
+        monitored=True,
+        has_file=True,
+        seasons=(SeasonInfo(1, True, 9, 9, 9, 18.0),),
+    )
+
+    alice = _make_user(201, "alice")
+    bob = _make_user(202, "bob")
+
+    # Shared movie release -> NOT posted to notification channel
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        arr_id=44,
+        status=RequestStatus.COMPLETED,
+    )
+    await db.create_request(
+        user_id=202,
+        username="bob",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        arr_id=44,
+        status=RequestStatus.COMPLETED,
+    )
+    await bot._on_delete_confirmed(_make_interaction(alice), movie)
+    notif_ch.send.assert_not_awaited()
+
+    # Pending cancellation -> NOT posted to notification channel
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Pending Flick",
+        external_id=999,
+        status=RequestStatus.PENDING,
+    )
+    await bot._on_delete_confirmed(
+        _make_interaction(alice),
+        DeleteTarget(
+            media_type="movie",
+            title="Pending Flick",
+            external_id=999,
+            is_pending=True,
+        ),
+    )
+    notif_ch.send.assert_not_awaited()
+
+    # Last requester deletes movie -> "**Inception** has been deleted."
+    await bot._on_delete_confirmed(_make_interaction(bob), movie)
+    notif_ch.send.assert_awaited_once_with("**Inception** has been deleted.")
+
+    # TV season deletion -> "**Severance** (Season 1) has been deleted."
+    notif_ch.send.reset_mock()
+    await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=15,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=1,
+    )
+    arr.delete_series_season.return_value = False
+    await bot._on_delete_confirmed(
+        _make_interaction(alice),
+        show,
+        season=SeasonSelection(season_number=1),
+    )
+    notif_ch.send.assert_awaited_once_with("**Severance** (Season 1) has been deleted.")
