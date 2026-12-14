@@ -175,11 +175,11 @@ class ReportCommandsMixin(ArrBotBase):
         return " ".join(f"<@{uid}>" for uid in self.config.discord.admin_user_ids)
 
     async def _dispatch_report_alert(self, report: MediaReport) -> None:
-        """Send a report alert to alerts_channel_id with DM fallback to admins."""
+        """Send a report alert to admin_channel_id with DM fallback to admins."""
         embed = build_report_embed(report)
-        alerts_channel_id = self.config.discord.alerts_channel_id
-        if alerts_channel_id is not None:
-            channel = await resolve_channel(self, alerts_channel_id)
+        admin_channel_id = self.config.discord.admin_channel_id
+        if admin_channel_id is not None:
+            channel = await resolve_channel(self, admin_channel_id)
             if channel is not None:
                 mentions = self._build_admin_mentions()
                 try:
@@ -196,7 +196,7 @@ class ReportCommandsMixin(ArrBotBase):
                         service="discord",
                         operation="send_report_alert",
                         error=exc,
-                        context=f"report_id={report.id} channel_id={alerts_channel_id}",
+                        context=f"report_id={report.id} channel_id={admin_channel_id}",
                     )
 
         saved_message = False

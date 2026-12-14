@@ -23,23 +23,25 @@ from arrbot.db import (
 from .helpers import _make_config, _make_interaction, _make_mock_arr, _make_user
 
 
-async def test_dispatch_sends_to_notification_channel_and_persists_message_ids(
+async def test_dispatch_sends_request_to_admin_channel_and_persists_message_ids(
     tmp_path: Path,
 ) -> None:
-    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    cfg = _make_config(tmp_path, notification_channel_id=8888, admin_channel_id=7777)
     db = Database(cfg.database.path)
     await db.initialize()
     try:
         arr = _make_mock_arr()
-        channel = SimpleNamespace(
-            id=8888,
+        notif_ch = SimpleNamespace(id=8888, send=AsyncMock())
+        admin_ch = SimpleNamespace(
+            id=7777,
             send=AsyncMock(
-                return_value=SimpleNamespace(id=77777, channel=SimpleNamespace(id=8888))
+                return_value=SimpleNamespace(id=77777, channel=SimpleNamespace(id=7777))
             ),
         )
+        channels = {8888: notif_ch, 7777: admin_ch}
         bot = SimpleNamespace(
             add_view=MagicMock(),
-            get_channel=MagicMock(return_value=channel),
+            get_channel=MagicMock(side_effect=lambda cid: channels.get(cid)),
             fetch_channel=AsyncMock(),
             get_user=MagicMock(return_value=None),
             fetch_user=AsyncMock(),
@@ -68,8 +70,9 @@ async def test_dispatch_sends_to_notification_channel_and_persists_message_ids(
 
         await workflow.dispatch(approval)
 
-        channel.send.assert_awaited_once()
-        send_kwargs = channel.send.await_args.kwargs
+        admin_ch.send.assert_awaited_once()
+        notif_ch.send.assert_not_awaited()
+        send_kwargs = admin_ch.send.await_args.kwargs
         assert "<@&500>" in send_kwargs["content"]
         assert isinstance(send_kwargs["view"], ApprovalView)
         bot.add_view.assert_called_once()
@@ -77,13 +80,13 @@ async def test_dispatch_sends_to_notification_channel_and_persists_message_ids(
         stored = await db.get_approval(approval.id)
         assert stored is not None
         assert stored.message_id == 77777
-        assert stored.channel_id == 8888
+        assert stored.channel_id == 7777
     finally:
         await db.close()
 
 
 async def test_dispatch_falls_back_to_admin_dm_when_no_channel(tmp_path: Path) -> None:
-    cfg = _make_config(tmp_path, notification_channel_id=None)
+    cfg = _make_config(tmp_path, notification_channel_id=None, admin_channel_id=None)
     db = Database(cfg.database.path)
     await db.initialize()
     try:
@@ -119,38 +122,29 @@ async def test_dispatch_falls_back_to_admin_dm_when_no_channel(tmp_path: Path) -
         await db.close()
 
 
-async def test_dispatch_delete_uses_deletion_request_channel_before_fallbacks(
+async def test_dispatch_routes_both_request_and_delete_to_admin_channel_with_dm_fallback(
     tmp_path: Path,
 ) -> None:
     cfg = _make_config(
         tmp_path,
         notification_channel_id=8888,
-        alerts_channel_id=7777,
-        deletion_request_channel_id=6666,
+        admin_channel_id=7777,
     )
     db = Database(cfg.database.path)
     await db.initialize()
     try:
         arr = _make_mock_arr()
-        notif_ch = SimpleNamespace(
-            id=8888,
-            send=AsyncMock(
-                return_value=SimpleNamespace(id=1001, channel=SimpleNamespace(id=8888))
-            ),
-        )
-        alerts_ch = SimpleNamespace(
+        notif_ch = SimpleNamespace(id=8888, send=AsyncMock())
+        admin_ch = SimpleNamespace(
             id=7777,
             send=AsyncMock(
-                return_value=SimpleNamespace(id=1002, channel=SimpleNamespace(id=7777))
+                side_effect=[
+                    SimpleNamespace(id=1002, channel=SimpleNamespace(id=7777)),
+                    SimpleNamespace(id=1003, channel=SimpleNamespace(id=7777)),
+                ]
             ),
         )
-        del_ch = SimpleNamespace(
-            id=6666,
-            send=AsyncMock(
-                return_value=SimpleNamespace(id=1003, channel=SimpleNamespace(id=6666))
-            ),
-        )
-        channels = {8888: notif_ch, 7777: alerts_ch, 6666: del_ch}
+        channels = {8888: notif_ch, 7777: admin_ch}
         bot = SimpleNamespace(
             add_view=MagicMock(),
             get_channel=MagicMock(side_effect=lambda cid: channels.get(cid)),
@@ -171,14 +165,6 @@ async def test_dispatch_delete_uses_deletion_request_channel_before_fallbacks(
         )
         await workflow.dispatch(del_approval)
 
-        del_ch.send.assert_awaited_once()
-        alerts_ch.send.assert_not_awaited()
-        notif_ch.send.assert_not_awaited()
-        stored_del = await db.get_approval(del_approval.id)
-        assert stored_del is not None
-        assert stored_del.message_id == 1003
-        assert stored_del.channel_id == 6666
-
         req_approval = await db.create_approval(
             action_type=ApprovalActionType.REQUEST,
             requester_id=201,
@@ -188,76 +174,20 @@ async def test_dispatch_delete_uses_deletion_request_channel_before_fallbacks(
             external_id=438631,
         )
         await workflow.dispatch(req_approval)
-        notif_ch.send.assert_awaited_once()
-        del_ch.send.assert_awaited_once()
-        alerts_ch.send.assert_not_awaited()
-    finally:
-        await db.close()
 
-
-async def test_dispatch_delete_falls_back_to_alerts_channel_then_admin_dm(
-    tmp_path: Path,
-) -> None:
-    cfg = _make_config(
-        tmp_path,
-        notification_channel_id=8888,
-        alerts_channel_id=7777,
-        deletion_request_channel_id=None,
-    )
-    db = Database(cfg.database.path)
-    await db.initialize()
-    try:
-        arr = _make_mock_arr()
-        notif_ch = SimpleNamespace(id=8888, send=AsyncMock())
-        alerts_ch = SimpleNamespace(
-            id=7777,
-            send=AsyncMock(
-                return_value=SimpleNamespace(id=2002, channel=SimpleNamespace(id=7777))
-            ),
-        )
-        channels = {8888: notif_ch, 7777: alerts_ch}
-        bot = SimpleNamespace(
-            add_view=MagicMock(),
-            get_channel=MagicMock(side_effect=lambda cid: channels.get(cid)),
-            fetch_channel=AsyncMock(),
-            get_user=MagicMock(return_value=None),
-            fetch_user=AsyncMock(),
-        )
-        workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
-
-        approval = await db.create_approval(
-            action_type=ApprovalActionType.DELETE,
-            requester_id=201,
-            requester_name="alice",
-            media_type="tv",
-            title="Dark",
-            external_id=332179,
-            arr_id=45,
-        )
-        await workflow.dispatch(approval)
-
-        alerts_ch.send.assert_awaited_once()
+        assert admin_ch.send.await_count == 2
         notif_ch.send.assert_not_awaited()
-        stored = await db.get_approval(approval.id)
-        assert stored is not None
-        assert stored.message_id == 2002
-        assert stored.channel_id == 7777
+        stored_del = await db.get_approval(del_approval.id)
+        assert stored_del is not None
+        assert stored_del.message_id == 1002
+        assert stored_del.channel_id == 7777
+        stored_req = await db.get_approval(req_approval.id)
+        assert stored_req is not None
+        assert stored_req.message_id == 1003
+        assert stored_req.channel_id == 7777
 
-        # When deletion_request_channel_id and alerts_channel_id both fail/unset,
-        # deletion approvals must fall back to admin DM and NEVER notification_channel_id.
-        cfg_fail = _make_config(
-            tmp_path,
-            notification_channel_id=8888,
-            alerts_channel_id=7777,
-            deletion_request_channel_id=6666,
-        )
-        failing_del = SimpleNamespace(
-            id=6666,
-            send=AsyncMock(
-                side_effect=discord.HTTPException(MagicMock(status=403), "Forbidden")
-            ),
-        )
-        failing_alerts = SimpleNamespace(
+        # When admin_channel_id send fails, approvals fall back to admin DM and NEVER notification_channel_id.
+        failing_admin_ch = SimpleNamespace(
             id=7777,
             send=AsyncMock(
                 side_effect=discord.HTTPException(MagicMock(status=403), "Forbidden")
@@ -267,7 +197,7 @@ async def test_dispatch_delete_falls_back_to_alerts_channel_then_admin_dm(
         admin_user.send.return_value = SimpleNamespace(
             id=3003, channel=SimpleNamespace(id=4004)
         )
-        fail_channels = {8888: notif_ch, 7777: failing_alerts, 6666: failing_del}
+        fail_channels = {8888: notif_ch, 7777: failing_admin_ch}
         bot_fail = SimpleNamespace(
             add_view=MagicMock(),
             get_channel=MagicMock(side_effect=lambda cid: fail_channels.get(cid)),
@@ -275,10 +205,10 @@ async def test_dispatch_delete_falls_back_to_alerts_channel_then_admin_dm(
             get_user=MagicMock(return_value=admin_user),
             fetch_user=AsyncMock(return_value=admin_user),
         )
-        workflow_fail = ApprovalWorkflow(bot=bot_fail, config=cfg_fail, db=db, arr=arr)  # type: ignore[arg-type]
+        workflow_fail = ApprovalWorkflow(bot=bot_fail, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
         approval2 = await db.create_approval(
-            action_type=ApprovalActionType.DELETE,
+            action_type=ApprovalActionType.REQUEST,
             requester_id=201,
             requester_name="alice",
             media_type="movie",
@@ -288,8 +218,7 @@ async def test_dispatch_delete_falls_back_to_alerts_channel_then_admin_dm(
         )
         await workflow_fail.dispatch(approval2)
 
-        failing_del.send.assert_awaited_once()
-        failing_alerts.send.assert_awaited_once()
+        failing_admin_ch.send.assert_awaited_once()
         notif_ch.send.assert_not_awaited()
         admin_user.send.assert_awaited_once()
         stored2 = await db.get_approval(approval2.id)
@@ -300,14 +229,13 @@ async def test_dispatch_delete_falls_back_to_alerts_channel_then_admin_dm(
         await db.close()
 
 
-async def test_dispatch_delete_without_deletion_or_alerts_channel_skips_notification_channel(
+async def test_dispatch_without_admin_channel_skips_notification_channel(
     tmp_path: Path,
 ) -> None:
     cfg = _make_config(
         tmp_path,
         notification_channel_id=8888,
-        alerts_channel_id=None,
-        deletion_request_channel_id=None,
+        admin_channel_id=None,
     )
     db = Database(cfg.database.path)
     await db.initialize()
@@ -327,7 +255,7 @@ async def test_dispatch_delete_without_deletion_or_alerts_channel_skips_notifica
         )
         workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
-        approval = await db.create_approval(
+        del_approval = await db.create_approval(
             action_type=ApprovalActionType.DELETE,
             requester_id=201,
             requester_name="alice",
@@ -336,10 +264,20 @@ async def test_dispatch_delete_without_deletion_or_alerts_channel_skips_notifica
             external_id=577922,
             arr_id=99,
         )
-        await workflow.dispatch(approval)
+        await workflow.dispatch(del_approval)
+
+        req_approval = await db.create_approval(
+            action_type=ApprovalActionType.REQUEST,
+            requester_id=201,
+            requester_name="alice",
+            media_type="movie",
+            title="Arrival",
+            external_id=329865,
+        )
+        await workflow.dispatch(req_approval)
 
         notif_ch.send.assert_not_awaited()
-        admin_user.send.assert_awaited_once()
+        assert admin_user.send.await_count == 2
     finally:
         await db.close()
 

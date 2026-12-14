@@ -16,8 +16,7 @@ def _make_config(
     tmp_path: Path,
     *,
     notification_channel_id: int | None = 8888,
-    alerts_channel_id: int | None = None,
-    deletion_request_channel_id: int | None = None,
+    admin_channel_id: int | None = None,
 ):
     discord_cfg: dict = {
         "token": "discord-token",
@@ -28,10 +27,8 @@ def _make_config(
     }
     if notification_channel_id is not None:
         discord_cfg["notification_channel_id"] = notification_channel_id
-    if alerts_channel_id is not None:
-        discord_cfg["alerts_channel_id"] = alerts_channel_id
-    if deletion_request_channel_id is not None:
-        discord_cfg["deletion_request_channel_id"] = deletion_request_channel_id
+    if admin_channel_id is not None:
+        discord_cfg["admin_channel_id"] = admin_channel_id
 
     return parse_config(
         {

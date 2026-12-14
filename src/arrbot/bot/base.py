@@ -81,11 +81,7 @@ class ArrBotBase(commands.Bot):
         """Log a warning if any configured channel is missing or lacks send/embed rights."""
         configured_channels = (
             ("notification_channel_id", self.config.discord.notification_channel_id),
-            ("alerts_channel_id", self.config.discord.alerts_channel_id),
-            (
-                "deletion_request_channel_id",
-                self.config.discord.deletion_request_channel_id,
-            ),
+            ("admin_channel_id", self.config.discord.admin_channel_id),
         )
         me = getattr(guild, "me", None)
         for key, channel_id in configured_channels:

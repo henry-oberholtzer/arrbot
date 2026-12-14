@@ -330,14 +330,13 @@ async def test_max_requests_remove_oldest_still_enforces_gb_limit(make_bot) -> N
     assert "Storage quota exceeded" in msg
 
 
-async def test_quota_removal_and_request_approvals_route_to_respective_channels(
+async def test_quota_removal_and_request_approvals_route_to_admin_channel(
     make_bot,
 ) -> None:
     bot, _, db, _ = await make_bot(
         use_real_dispatcher=True,
         notification_channel_id=8888,
-        alerts_channel_id=7777,
-        deletion_request_channel_id=None,
+        admin_channel_id=7777,
         max_requests=1,
         max_gb=50.0,
         require_for_requests=True,
@@ -369,10 +368,13 @@ async def test_quota_removal_and_request_approvals_route_to_respective_channels(
     notif_ch = SimpleNamespace(
         id=8888, send=AsyncMock(return_value=SimpleNamespace(id=9201))
     )
-    alerts_ch = SimpleNamespace(
-        id=7777, send=AsyncMock(return_value=SimpleNamespace(id=9202))
+    admin_ch = SimpleNamespace(
+        id=7777,
+        send=AsyncMock(
+            side_effect=[SimpleNamespace(id=9202), SimpleNamespace(id=9203)]
+        ),
     )
-    channels = {8888: notif_ch, 7777: alerts_ch}
+    channels = {8888: notif_ch, 7777: admin_ch}
     bot.get_channel = MagicMock(side_effect=lambda cid: channels.get(cid))  # type: ignore[method-assign]
     bot.add_view = MagicMock()  # type: ignore[method-assign]
 
@@ -386,9 +388,9 @@ async def test_quota_removal_and_request_approvals_route_to_respective_channels(
     confirm_inter = _make_interaction(user, channel_id=8888)
     await view.confirm_button.callback(confirm_inter)
 
-    # Deletion approval falls back to alerts_channel_id (7777); request approval goes to notification_channel_id (8888)
-    alerts_ch.send.assert_awaited_once()
-    notif_ch.send.assert_awaited_once()
+    # Both deletion and request approvals go to admin_channel_id (7777), never notification_channel_id
+    assert admin_ch.send.await_count == 2
+    notif_ch.send.assert_not_awaited()
 
     del_approvals = await db.list_pending_approvals(
         action_type=ApprovalActionType.DELETE
@@ -399,4 +401,4 @@ async def test_quota_removal_and_request_approvals_route_to_respective_channels(
     assert len(del_approvals) == 1
     assert del_approvals[0].channel_id == 7777
     assert len(req_approvals) == 1
-    assert req_approvals[0].channel_id == 8888
+    assert req_approvals[0].channel_id == 7777

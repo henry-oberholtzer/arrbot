@@ -19,8 +19,7 @@ def _make_config(
     *,
     guild_id: int | None = 999,
     notification_channel_id: int | None = None,
-    alerts_channel_id: int | None = None,
-    deletion_request_channel_id: int | None = None,
+    admin_channel_id: int | None = None,
     admin_role_ids: tuple[int, ...] = (500,),
     require_for_requests: bool = False,
     require_for_deletions: bool = False,
@@ -57,10 +56,8 @@ def _make_config(
         data["discord"]["guild_id"] = guild_id
     if notification_channel_id is not None:
         data["discord"]["notification_channel_id"] = notification_channel_id
-    if alerts_channel_id is not None:
-        data["discord"]["alerts_channel_id"] = alerts_channel_id
-    if deletion_request_channel_id is not None:
-        data["discord"]["deletion_request_channel_id"] = deletion_request_channel_id
+    if admin_channel_id is not None:
+        data["discord"]["admin_channel_id"] = admin_channel_id
     if max_requests is not None:
         data["quotas"]["max_requests"] = max_requests
     if max_gb is not None:

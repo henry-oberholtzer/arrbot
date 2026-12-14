@@ -222,14 +222,13 @@ async def test_delete_excludes_pending_media_and_handles_tv_season_deletion(
     assert (await db.get_request(s1_req.id)).status == RequestStatus.DELETED  # type: ignore[union-attr]
 
 
-async def test_delete_approval_routes_to_deletion_request_channel_end_to_end(
+async def test_delete_approval_routes_to_admin_channel_end_to_end(
     make_bot,
 ) -> None:
     bot, arr, db, _ = await make_bot(
         use_real_dispatcher=True,
         notification_channel_id=8888,
-        alerts_channel_id=7777,
-        deletion_request_channel_id=6666,
+        admin_channel_id=7777,
         require_for_deletions=True,
     )
     lib_item = LibraryItem(
@@ -245,11 +244,10 @@ async def test_delete_approval_routes_to_deletion_request_channel_end_to_end(
     arr.list_library.return_value = [lib_item]
 
     notif_ch = SimpleNamespace(id=8888, send=AsyncMock())
-    alerts_ch = SimpleNamespace(id=7777, send=AsyncMock())
-    del_ch = SimpleNamespace(
-        id=6666, send=AsyncMock(return_value=SimpleNamespace(id=9101))
+    admin_ch = SimpleNamespace(
+        id=7777, send=AsyncMock(return_value=SimpleNamespace(id=9101))
     )
-    channels = {8888: notif_ch, 7777: alerts_ch, 6666: del_ch}
+    channels = {8888: notif_ch, 7777: admin_ch}
     bot.get_channel = MagicMock(side_effect=lambda cid: channels.get(cid))  # type: ignore[method-assign]
     bot.add_view = MagicMock()  # type: ignore[method-assign]
 
@@ -257,11 +255,10 @@ async def test_delete_approval_routes_to_deletion_request_channel_end_to_end(
     confirm_inter = _make_interaction(regular, channel_id=8888)
     await bot._on_delete_confirmed(confirm_inter, lib_item)
 
-    del_ch.send.assert_awaited_once()
-    alerts_ch.send.assert_not_awaited()
+    admin_ch.send.assert_awaited_once()
     notif_ch.send.assert_not_awaited()
 
     pending = await db.list_pending_approvals(action_type=ApprovalActionType.DELETE)
     assert len(pending) == 1
-    assert pending[0].channel_id == 6666
+    assert pending[0].channel_id == 7777
     assert pending[0].message_id == 9101

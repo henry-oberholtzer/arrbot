@@ -214,20 +214,19 @@ async def test_warn_missing_channel_permissions_checks_all_configured_channels(
 ) -> None:
     bot, _, _, _ = await make_bot(
         notification_channel_id=8888,
-        alerts_channel_id=7777,
-        deletion_request_channel_id=6666,
+        admin_channel_id=7777,
     )
     notif_ch = SimpleNamespace(
         permissions_for=lambda _me: SimpleNamespace(
             view_channel=True, send_messages=True, embed_links=True
         )
     )
-    del_ch = SimpleNamespace(
+    admin_ch = SimpleNamespace(
         permissions_for=lambda _me: SimpleNamespace(
             view_channel=True, send_messages=False, embed_links=False
         )
     )
-    channels = {8888: notif_ch, 6666: del_ch}
+    channels = {8888: notif_ch, 7777: admin_ch}
     guild = SimpleNamespace(
         id=999,
         me=SimpleNamespace(id=123),
@@ -238,9 +237,21 @@ async def test_warn_missing_channel_permissions_checks_all_configured_channels(
         bot._warn_missing_channel_permissions(guild)  # type: ignore[arg-type]
 
     messages = [rec.getMessage() for rec in caplog.records]
-    assert any("alerts_channel_id=7777" in m and "not found" in m for m in messages)
     assert any(
-        "deletion_request_channel_id=6666" in m and "send_messages, embed_links" in m
+        "admin_channel_id=7777" in m and "send_messages, embed_links" in m
         for m in messages
     )
     assert not any("notification_channel_id=8888" in m for m in messages)
+
+    # Also warn when a configured channel is missing from the guild
+    bot_missing, _, _, _ = await make_bot(admin_channel_id=7777)
+    guild_missing = SimpleNamespace(
+        id=999, me=SimpleNamespace(id=123), get_channel=lambda _cid: None
+    )
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="arrbot"):
+        bot_missing._warn_missing_channel_permissions(guild_missing)  # type: ignore[arg-type]
+    assert any(
+        "admin_channel_id=7777" in rec.getMessage() and "not found" in rec.getMessage()
+        for rec in caplog.records
+    )

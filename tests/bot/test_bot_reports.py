@@ -22,9 +22,7 @@ from .helpers import _make_interaction, _make_user
 
 
 async def test_report_allowed_from_any_channel(make_bot) -> None:
-    bot, arr, _, _ = await make_bot(
-        notification_channel_id=8888, alerts_channel_id=7777
-    )
+    bot, arr, _, _ = await make_bot(notification_channel_id=8888, admin_channel_id=7777)
     arr.list_library.return_value = []
     user = _make_user(201, "alice")
     other_channel = _make_interaction(user, command_name="report", channel_id=1234)
@@ -44,7 +42,7 @@ async def test_report_single_match_dispatches_alert_and_persists_message(
 ) -> None:
     bot, arr, db, _ = await make_bot(
         notification_channel_id=8888,
-        alerts_channel_id=7777,
+        admin_channel_id=7777,
     )
     arr.list_library.return_value = [
         LibraryItem(
@@ -99,7 +97,7 @@ async def test_report_single_match_dispatches_alert_and_persists_message(
 async def test_report_validation_zero_and_multiple_library_matches(make_bot) -> None:
     bot, arr, db, _ = await make_bot(
         notification_channel_id=8888,
-        alerts_channel_id=7777,
+        admin_channel_id=7777,
         admin_role_ids=(),
     )
     user = _make_user(201, "alice")
@@ -195,7 +193,7 @@ async def test_report_tv_season_selection_persists_and_shows_in_alert_and_resolv
 ) -> None:
     bot, arr, db, _ = await make_bot(
         notification_channel_id=8888,
-        alerts_channel_id=7777,
+        admin_channel_id=7777,
     )
     arr.list_library.return_value = [
         LibraryItem(
@@ -262,7 +260,7 @@ async def test_report_alert_falls_back_to_admin_dm_when_channel_unavailable(
 ) -> None:
     bot, arr, db, _ = await make_bot(
         notification_channel_id=8888,
-        alerts_channel_id=7777,
+        admin_channel_id=7777,
     )
     arr.list_library.return_value = [
         LibraryItem(
@@ -310,7 +308,7 @@ async def test_resolve_report_updates_alert_and_notifies_reporter_dm_first(
 ) -> None:
     bot, _, db, _ = await make_bot(
         notification_channel_id=8888,
-        alerts_channel_id=7777,
+        admin_channel_id=7777,
     )
     report = await db.create_report(
         reporter_id=201,

@@ -108,7 +108,7 @@ Notes:
 - Registered slash commands:
   - `/request movie <name>`, `/request tv <name>`, `/request remove`, `/request sync movie` (admin-only), `/request sync tv` (admin-only)
   - `/delete movie <name>`, `/delete tv <name>`
-  - `/report movie <name> <issue>`, `/report tv <name> <issue>` (alerts `alerts_channel_id` with admin mentions or falls back to admin DMs)
+  - `/report movie <name> <issue>`, `/report tv <name> <issue>` (alerts `admin_channel_id` with admin mentions or falls back to admin DMs)
   - `/resolve <report_id> [note]` (admin-only; updates the alert embed and notifies the reporter via DM with `notification_channel_id` fallback)
   - `/status`
   - `/help` (omits admin commands for non-admins)
@@ -120,7 +120,7 @@ Notes:
 
 ### UI Views, Approvals, Notifications, & Polling
 - `src/arrbot/views/`: Interactive `discord.ui.View` components (`media_confirm.py`, `request_views.py`) and embed builders (`embeds.py`). Always guard callbacks with `_reject_unauthorized(interaction, requester_id)`.
-- `src/arrbot/approvals/`: `ApprovalWorkflow` (`workflow.py`), execution helpers (`executor.py`), and persistent `ApprovalView` (`view.py`, `timeout=None`, deterministic `custom_id=f"arrbot:approval:{approval_id}:approve|deny"`). `restore_pending_views()` re-registers views during `ArrBot.setup_hook()`. Request approvals dispatch to `notification_channel_id` (falling back to admin DMs); deletion approvals dispatch to `deletion_request_channel_id`, falling back to `alerts_channel_id` and then admin DMs.
+- `src/arrbot/approvals/`: `ApprovalWorkflow` (`workflow.py`), execution helpers (`executor.py`), and persistent `ApprovalView` (`view.py`, `timeout=None`, deterministic `custom_id=f"arrbot:approval:{approval_id}:approve|deny"`). `restore_pending_views()` re-registers views during `ArrBot.setup_hook()`. Request and deletion approvals dispatch to `admin_channel_id` (falling back to admin DMs).
 - `src/arrbot/poller/`: `DownloadPoller` (`poller.py`, with `helpers.py` and `notifications.py`) runs a `discord.ext.tasks.loop` to inspect active requests against queue, library (`has_file`), and `downloadFolderImported` history. Groups completed requests by `(media_type, external_id)` so multi-user requests trigger one combined notification.
 - `src/arrbot/discord_notify.py`: `notify_user` / `notify_users` handle channel-first (`prefer_channel=True`, e.g., completions) vs. DM-first (`prefer_channel=False`, e.g., approval decisions) delivery with automatic fallback.
 
