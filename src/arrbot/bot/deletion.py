@@ -493,13 +493,14 @@ class DeleteCommandsMixin(ArrBotBase):
         is_future_season = (
             item.media_type == "tv" and season is not None and season.future_seasons
         )
-        is_season_delete = (
-            item.media_type == "tv"
+        season_num = (
+            season.season_number
+            if item.media_type == "tv"
             and season is not None
             and not season.future_seasons
-            and season.season_number is not None
+            else None
         )
-        season_num = season.season_number if is_season_delete else None
+        is_season_delete = season_num is not None
         season_mode = "season" if is_season_delete else None
         display_title = self._format_title_with_season(
             item.title,

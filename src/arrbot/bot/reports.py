@@ -110,14 +110,15 @@ class ReportCommandsMixin(ArrBotBase):
     ) -> None:
         """Persist a media report, alert admins, and confirm submission to the user."""
         reporter_name = getattr(interaction.user, "name", None) or str(interaction.user)
-        is_season_report = (
-            item.media_type == "tv"
+        season_number = (
+            season.season_number
+            if item.media_type == "tv"
             and season is not None
             and not season.future_seasons
-            and season.season_number is not None
+            else None
         )
+        is_season_report = season_number is not None
         season_mode = "season" if is_season_report else None
-        season_number = season.season_number if is_season_report else None
         display_title = self._format_title_with_season(
             item.title,
             season=season if is_season_report else None,
