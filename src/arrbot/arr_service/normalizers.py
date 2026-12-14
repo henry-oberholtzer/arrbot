@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from arrbot.arr_service.models import (
@@ -207,7 +207,7 @@ def _normalize_library_item(media_type: str, raw: dict[str, Any]) -> LibraryItem
         seasons=_extract_seasons(media_type, raw),
         series_status=_extract_series_status(media_type, raw),
         monitor_new_items=(
-            str(monitor_new).strip().lower()
+            monitor_new.strip().lower()
             if isinstance(monitor_new, str) and monitor_new.strip()
             else None
         ),
@@ -254,7 +254,7 @@ def _normalize_queue_item(media_type: str, raw: dict[str, Any]) -> QueueItem:
     return QueueItem(
         media_type=media_type,
         queue_id=int(raw["id"]),
-        arr_id=int(arr_id) if isinstance(arr_id, int) else None,
+        arr_id=_extract_int(arr_id),
         external_id=external_id,
         title=str(title or "Unknown"),
         status=str(raw.get("status") or "unknown").lower(),
@@ -300,7 +300,7 @@ def _normalize_history_item(media_type: str, raw: dict[str, Any]) -> HistoryItem
     return HistoryItem(
         media_type=media_type,
         history_id=int(raw["id"]),
-        arr_id=int(arr_id) if isinstance(arr_id, int) else None,
+        arr_id=_extract_int(arr_id),
         title=str(title or "Unknown"),
         event_type=str(raw.get("eventType") or "unknown"),
         date=str(raw["date"]) if raw.get("date") else None,
@@ -320,9 +320,24 @@ def _validate_media_type(media_type: str) -> str:
     return normalized
 
 
-def _build_client[T](client_cls: type[T], cfg: ArrServiceConfig) -> T:
+class _ArrClientFactory[T](Protocol):
+    """Callable protocol matching AsyncRadarr / AsyncSonarr constructor parameters."""
+
+    def __call__(
+        self,
+        *,
+        host: str,
+        api_key: str,
+        port: int,
+        tls: bool,
+        base_path: str,
+        request_timeout: int | None,
+    ) -> T: ...
+
+
+def _build_client[T](client_cls: _ArrClientFactory[T], cfg: ArrServiceConfig) -> T:
     host, port, tls, base_path = parse_arr_url(cfg.url)
-    return client_cls(  # type: ignore[call-arg]
+    return client_cls(
         host=host,
         api_key=cfg.api_key,
         port=port,
