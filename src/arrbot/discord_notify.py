@@ -19,8 +19,11 @@ async def resolve_channel(bot: commands.Bot, channel_id: int) -> Any | None:
     channel = bot.get_channel(channel_id)
     if channel is not None:
         return channel
+    fetch_channel = getattr(bot, "fetch_channel", None)
+    if not callable(fetch_channel):
+        return None
     try:
-        return await bot.fetch_channel(channel_id)
+        return await fetch_channel(channel_id)
     except discord.DiscordException as exc:
         log_api_error(
             service="discord",
@@ -70,6 +73,36 @@ async def _send_dm(
         return False
 
 
+async def _post_to_channel(
+    bot: commands.Bot,
+    channel_id: int,
+    content: str,
+    *,
+    embed: discord.Embed | None,
+    operation: str,
+    user_id: int | None = None,
+    context: str | None = None,
+) -> bool:
+    channel = await resolve_channel(bot, channel_id)
+    if channel is None:
+        return False
+    try:
+        kwargs: dict[str, Any] = {}
+        if embed is not None:
+            kwargs["embed"] = embed
+        await channel.send(content, **kwargs)
+        return True
+    except discord.DiscordException as exc:
+        log_api_error(
+            service="discord",
+            operation=operation,
+            error=exc,
+            user_id=user_id,
+            context=context,
+        )
+        return False
+
+
 async def _send_channel(
     bot: commands.Bot,
     channel_id: int | None,
@@ -80,24 +113,36 @@ async def _send_channel(
 ) -> bool:
     if channel_id is None or not user_ids:
         return False
-    channel = await resolve_channel(bot, channel_id)
-    if channel is None:
-        return False
     mentions = " ".join(f"<@{uid}>" for uid in user_ids)
-    try:
-        kwargs: dict[str, Any] = {}
-        if embed is not None:
-            kwargs["embed"] = embed
-        await channel.send(f"{message} {mentions}", **kwargs)
-        return True
-    except discord.DiscordException as exc:
-        log_api_error(
-            service="discord",
-            operation="notify_user_channel",
-            error=exc,
-            user_id=user_ids[0],
-        )
+    return await _post_to_channel(
+        bot,
+        channel_id,
+        f"{message} {mentions}",
+        embed=embed,
+        operation="notify_user_channel",
+        user_id=user_ids[0],
+    )
+
+
+async def send_notification_channel(
+    bot: commands.Bot,
+    config: AppConfig,
+    message: str,
+    *,
+    embed: discord.Embed | None = None,
+) -> bool:
+    """Post a broadcast message to the configured notification channel, if any."""
+    channel_id = config.discord.notification_channel_id
+    if channel_id is None:
         return False
+    return await _post_to_channel(
+        bot,
+        channel_id,
+        message,
+        embed=embed,
+        operation="send_notification_channel",
+        context=f"channel_id={channel_id}",
+    )
 
 
 async def notify_user(

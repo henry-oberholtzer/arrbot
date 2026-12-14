@@ -9,7 +9,7 @@ Discord bot for requesting and managing media on your "arr" stack.
 /request tv <name>
 /request movie <name>
 ```
-- Delete TV series (Sonarr) and movies (Radarr):
+- Delete requested TV series/seasons (Sonarr) and movies (Radarr), or cancel pending requests:
 ```
 /delete tv <name>
 /delete movie <name>
@@ -23,10 +23,6 @@ Discord bot for requesting and managing media on your "arr" stack.
 - View status of active downloads, completed media, and requests (Sonarr & Radarr):
 ```
 /status
-```
-- Remove incomplete or pending requests:
-```
-/request remove
 ```
 - Notifications for completed downloads
 - Discord Admin Approval
@@ -78,8 +74,8 @@ cp config.example.toml ~/.config/arrbot/config.toml
   - `token`: Your Discord bot token.
   - `application_id`: Your Discord application ID (numeric snowflake from the Discord Developer Portal).
   - `guild_id` *(optional)*: Discord server ID for instant guild-scoped slash command syncing (omit to sync globally).
-  - `notification_channel_id` *(optional)*: Channel ID for `/request` and `/report` commands (restricts them to this channel when set), download completion notifications, and admin approval prompts.
-  - `alerts_channel_id` *(optional)*: Channel ID where admin alerts for user `/report` submissions are sent (falls back to DMing `admin_user_ids` when unset or unreachable).
+  - `notification_channel_id` *(optional)*: Channel ID for download completion notifications and DM notification fallbacks.
+  - `admin_channel_id` *(optional)*: Channel ID where admin `/report` alerts and request/deletion approval prompts are sent (falls back to DMing `admin_user_ids` when unset or unreachable).
   - `admin_user_ids` *(optional)*: List of Discord user IDs with admin permissions.
   - `admin_role_ids` *(optional)*: List of Discord role IDs with admin permissions.
 - **`[radarr]`** and **`[sonarr]`** (required):

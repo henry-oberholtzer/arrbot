@@ -58,25 +58,25 @@ Notes:
 ├── src/arrbot/
 │   ├── __init__.py             # CLI entry point (main), --config arg, startup config creation
 │   ├── config.py               # TOML config loading & validation into frozen dataclasses
-│   ├── db.py                   # Async SQLite Database repository, enums, and record models
-│   ├── arr_service.py          # Async wrapper around pyarr AsyncRadarr/AsyncSonarr
-│   ├── bot.py                  # ArrBot(commands.Bot), slash commands, lifecycle, request/delete flows
-│   ├── views.py                # Discord UI Views/Selects & embed builders for requests/deletions
-│   ├── approvals.py            # ApprovalWorkflow & persistent ApprovalView button handlers
-│   ├── poller.py               # DownloadPoller background loop & completion notifications
+│   ├── db/                     # Async SQLite Database repository, schema, enums, and record models
+│   ├── arr_service/            # Async wrapper around pyarr AsyncRadarr/AsyncSonarr
+│   ├── bot/                    # ArrBot(commands.Bot), slash commands, lifecycle, request/delete flows
+│   ├── views/                  # Discord UI Views/Selects & embed builders for requests/deletions
+│   ├── approvals/              # ApprovalWorkflow & persistent ApprovalView button handlers
+│   ├── poller/                 # DownloadPoller background loop & completion notifications
 │   ├── quotas.py               # QuotaService rolling-window count/GB evaluation & summaries
 │   ├── permissions.py          # is_admin() check against configured user/role IDs
 │   ├── discord_notify.py       # Channel & DM notification helpers with fallback logic
 │   └── logger.py               # Timestamped logger configuration & structured audit/error logs
 └── tests/
-    ├── test_approvals.py
-    ├── test_arr_service.py
-    ├── test_bot.py
-    ├── test_config.py
-    ├── test_db.py
+    ├── approvals/              # Split approval workflow tests
+    ├── arr_service/            # Split Radarr/Sonarr service tests
+    ├── bot/                    # Split bot command, lifecycle, and UI flow tests
+    ├── config/                 # Split config parsing and CLI tests
+    ├── db/                     # Split SQLite repository and migration tests
+    ├── poller/                 # Split background poller tests
+    ├── quotas/                 # Split quota evaluation and command tests
     ├── test_logger.py
-    ├── test_poller.py
-    ├── test_quotas.py
     └── test_views.py
 ```
 
@@ -89,26 +89,26 @@ Notes:
 - `ARRBOT_CONFIG_DIR` and `ARRBOT_EXAMPLE_CONFIG` environment variables override `default_config_dir()` and `example_config_path()` (used by the Docker image to target `/config`).
 - `[quotas]` supports `-1` to disable `window_days`, `max_gb`, or `max_requests`. **Always read `QuotasConfig.effective_window_days`, `effective_max_gb`, and `effective_max_requests`** rather than the raw fields so `-1` is normalized to `None`.
 
-### Persistence (`src/arrbot/db.py`)
-- `Database` wraps an `aiosqlite.Connection` and supports `async with Database(path) as db:`.
+### Persistence (`src/arrbot/db/`)
+- `Database` (`db/base.py` + domain query mixins in `db/requests.py`, `db/approvals.py`, `db/reports.py`, `db/quotas.py`, re-exported from `db/__init__.py`) wraps an `aiosqlite.Connection` and supports `async with Database(path) as db:`.
 - Three tables: `media_requests`, `pending_approvals`, and `media_reports`.
-- `initialize()` runs `_SCHEMA_SQL` (`CREATE TABLE IF NOT EXISTS ...`) and performs additive `PRAGMA table_info` column checks (e.g., adding `poster_url` if absent). Keep migrations idempotent.
-- Domain states use `StrEnum`: `RequestStatus`, `ApprovalActionType`, `ApprovalStatus`, `ReportStatus`.
-- Quota-excluded statuses are centralized in `NON_QUOTA_STATUSES` (`REJECTED`, `CANCELLED`, `FAILED`, `DELETED`, `PENDING_DELETION`, `RETAINED`). Active states are in `ACTIVE_REQUEST_STATUSES`.
+- `initialize()` runs `SCHEMA_SQL` (`CREATE TABLE IF NOT EXISTS ...`) via `ensure_schema()` in `db/schema.py` and performs additive `PRAGMA table_info` column checks (e.g., adding `poster_url` if absent). Keep migrations idempotent.
+- Domain states (`db/models.py`) use `StrEnum`: `RequestStatus`, `ApprovalActionType`, `ApprovalStatus`, `ReportStatus`.
+- Quota-excluded statuses are centralized in `NON_QUOTA_STATUSES` (`REJECTED`, `CANCELLED`, `FAILED`, `DELETED`, `PENDING_DELETION`). Active states are in `ACTIVE_REQUEST_STATUSES`.
 - All timestamps are persisted as UTC strings (`_UTC_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"`) via `_utc_now()`, `_format_dt()`, and `_parse_dt()`. Methods accept optional `now`/`created_at`/`updated_at`/`decided_at` arguments for deterministic testing.
 
-### *arr Integration (`src/arrbot/arr_service.py`)
+### *arr Integration (`src/arrbot/arr_service/`)
 - `media_type` is strictly `"movie"` (Radarr, external ID is `tmdbId`) or `"tv"` (Sonarr, external ID is `tvdbId`). Normalize/validate via `_validate_media_type()`.
 - **Radarr / Sonarr Feature Parity**: Maintain feature parity between Radarr and Sonarr to the extent reasonable (e.g., requester Discord ID tagging, multi-user request merging, duplicate checks, status reporting, and approval/deletion workflows). Shared behavior belongs in unified methods parameterized by `media_type` rather than Radarr-only or Sonarr-only implementations.
-- `ArrService` wraps `AsyncRadarr` and `AsyncSonarr` (injectable via `radarr_client` and `sonarr_client` kwargs for testing) and translates raw API dicts into frozen DTOs: `MediaSearchResult`, `LibraryItem`, `QueueItem`, `HistoryItem`, `DuplicateCheckResult`, `StatusOverview`.
+- `ArrService` (`arr_service/__init__.py`, composed from `base.py`, `library.py`, `tags.py`, `seasons.py`) wraps `AsyncRadarr` and `AsyncSonarr` (injectable via `radarr_client` and `sonarr_client` kwargs for testing) and translates raw API dicts (`normalizers.py`) into frozen DTOs (`models.py`): `MediaSearchResult`, `LibraryItem`, `QueueItem`, `HistoryItem`, `DuplicateCheckResult`, `StatusOverview`.
 - External API errors (`PyarrError`, `httpx.HTTPError`, `ValueError`, `TypeError`, `KeyError`) are caught in `_call()`, logged via `log_api_error()`, and raised as `ArrServiceError` (or `DuplicateMediaError` for duplicates).
 
-### Bot & Slash Commands (`src/arrbot/bot.py`)
-- `ArrBot(commands.Bot)` wires together `Database`, `ArrService`, `QuotaService`, `ApprovalWorkflow`, and `DownloadPoller`. Accepts injected `db`, `arr`, `approval_dispatcher`, and `intents` for unit testing.
+### Bot & Slash Commands (`src/arrbot/bot/`)
+- `ArrBot(commands.Bot)` (`bot/__init__.py`, composed from `base.py`, `commands.py`, `requests.py`, `deletion.py`, `deletion_helpers.py`, `status.py`, `sync.py`, `reports.py`) wires together `Database`, `ArrService`, `QuotaService`, `ApprovalWorkflow`, and `DownloadPoller`. Accepts injected `db`, `arr`, `approval_dispatcher`, and `intents` for unit testing.
 - Registered slash commands:
-  - `/request movie <name>`, `/request tv <name>`, `/request remove`, `/request sync movie` (admin-only), `/request sync tv` (admin-only) (all restricted to `notification_channel_id` when configured via `_enforce_request_channel`)
-  - `/delete movie <name>`, `/delete tv <name>`
-  - `/report movie <name> <issue>`, `/report tv <name> <issue>` (restricted to `notification_channel_id` when configured; alerts `alerts_channel_id` with admin mentions or falls back to admin DMs)
+  - `/request movie <name>`, `/request tv <name>`, `/request sync movie` (admin-only), `/request sync tv` (admin-only)
+  - `/delete movie <name>`, `/delete tv <name>` (services both downloaded media and pending requests; constrained to the caller's own requests for non-admins, while admins can delete/cancel any user's requests or unclaimed library items)
+  - `/report movie <name> <issue>`, `/report tv <name> <issue>` (alerts `admin_channel_id` with admin mentions or falls back to admin DMs)
   - `/resolve <report_id> [note]` (admin-only; updates the alert embed and notifies the reporter via DM with `notification_channel_id` fallback)
   - `/status`
   - `/help` (omits admin commands for non-admins)
@@ -116,12 +116,12 @@ Notes:
 - **Request lifecycle nuances**:
   - Multi-user requests are supported: if media is already in the library without files or actively downloading, a second requester can attach a new `MediaRequest` (`PENDING` or `DOWNLOADING`) without duplicating the *arr entry.
   - `_reconcile_completed_requests()` checks Radarr/Sonarr when a `COMPLETED` DB row exists; if the media was removed externally, it marks the stale DB row `DELETED` so the item can be re-requested.
-  - When a user hits `max_requests`, `ConfirmRemoveOldestView` offers to cancel/release/nominate/delete their oldest counted request (`_remove_oldest_request()`) and submit the new one. If another user still has an active request on the same media, the oldest request is marked `RETAINED` instead of deleting the media.
+  - When `max_requests` is reached, `QuotaService` allows the request if the user has deleted (`DELETED` or `PENDING_DELETION`) a request since their last active request; otherwise, the request is blocked and the user is told to delete a request first. When `max_gb` is configured, requests are blocked once current usage reaches or exceeds `max_gb` until deletions bring usage below the limit.
 
 ### UI Views, Approvals, Notifications, & Polling
-- `src/arrbot/views.py`: Interactive `discord.ui.View` components (`RequestConfirmView`, `MediaSelectView`, `ConfirmDeleteView`, `IncompleteRequestSelectView`, `ConfirmRemoveOldestView`). Always guard callbacks with `_reject_unauthorized(interaction, requester_id)`.
-- `src/arrbot/approvals.py`: `ApprovalWorkflow` and persistent `ApprovalView` (`timeout=None`, deterministic `custom_id=f"arrbot:approval:{approval_id}:approve|deny"`). `restore_pending_views()` re-registers views during `ArrBot.setup_hook()`.
-- `src/arrbot/poller.py`: `DownloadPoller` runs a `discord.ext.tasks.loop` to inspect active requests against queue, library (`has_file`), and `downloadFolderImported` history. Groups completed requests by `(media_type, external_id)` so multi-user requests trigger one combined notification.
+- `src/arrbot/views/`: Interactive `discord.ui.View` components (`media_confirm.py`, `request_views.py`) and embed builders (`embeds.py`). Always guard callbacks with `_reject_unauthorized(interaction, requester_id)`.
+- `src/arrbot/approvals/`: `ApprovalWorkflow` (`workflow.py`), execution helpers (`executor.py`), and persistent `ApprovalView` (`view.py`, `timeout=None`, deterministic `custom_id=f"arrbot:approval:{approval_id}:approve|deny"`). `restore_pending_views()` re-registers views during `ArrBot.setup_hook()`. Request and deletion approvals dispatch to `admin_channel_id` (falling back to admin DMs).
+- `src/arrbot/poller/`: `DownloadPoller` (`poller.py`, with `helpers.py` and `notifications.py`) runs a `discord.ext.tasks.loop` to inspect active requests against queue, library (`has_file`), and `downloadFolderImported` history. Groups completed requests by `(media_type, external_id)` so multi-user requests trigger one combined notification.
 - `src/arrbot/discord_notify.py`: `notify_user` / `notify_users` handle channel-first (`prefer_channel=True`, e.g., completions) vs. DM-first (`prefer_channel=False`, e.g., approval decisions) delivery with automatic fallback.
 
 ## Code Conventions
@@ -134,14 +134,14 @@ Notes:
 - **Error Handling**: Catch library-specific exceptions at layer boundaries and raise domain exceptions (`ConfigError`, `DatabaseError`, `ArrServiceError`, `DuplicateMediaError`, `DiscordConnectionError`). Never swallow unexpected errors silently without logging via `log_api_error()`.
 - **Logging**: Use `arrbot.logger.get_logger("<submodule>")` and structured event helpers (`log_media_request`, `log_media_deletion`, `log_approval_decision`, `log_api_error`) rather than `print()`. Only `src/arrbot/__init__.py` prints user-facing CLI startup/config messages. Never log tokens or API keys.
 - **Discord Interaction & Embed Limits**:
-  - Use `_send_interaction_message()` and `_edit_or_send()` in `bot.py` so deferred vs. unresponded interactions and optional `delete_after` timers behave consistently.
+  - Use `_send_interaction_message()` and `_edit_or_send()` in `arrbot/bot/messaging.py` so deferred vs. unresponded interactions and optional `delete_after` timers behave consistently.
   - Keep `discord.SelectOption` lists to at most 25 items and truncate labels/descriptions to 100 chars (`_truncate`).
   - Keep embed titles <= 256 chars, field values <= 1024 chars (`_chunk_lines`), and paginate multi-embed responses within Discord's total character/field budgets (`_build_requests_embeds`).
   - Only pass `http://` or `https://` URLs (`is_http_url`) to `embed.set_image()`.
 
 ## Testing Conventions
 
-- Mirror source modules with `tests/test_<module>.py`.
+- Mirror source modules with `tests/test_<module>.py` or `tests/<package>/test_<feature>.py`.
 - Keep tests completely offline and deterministic:
   - Mock Discord `Interaction`, `Bot`, `User`, `Guild`, and `pyarr` clients with `unittest.mock.AsyncMock` / `MagicMock` and `types.SimpleNamespace`.
   - Use `pytest`'s `tmp_path` fixture for real isolated SQLite databases (`async with Database(tmp_path / "...")`).
