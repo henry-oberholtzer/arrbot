@@ -6,7 +6,12 @@ import inspect
 
 import discord
 
-from arrbot.arr_service import DuplicateCheckResult, MediaSearchResult, SeasonSelection
+from arrbot.arr_service import (
+    DuplicateCheckResult,
+    MediaSearchResult,
+    SeasonSelection,
+    is_series_ended,
+)
 from arrbot.bot.base import ArrBotBase
 from arrbot.bot.constants import REQUEST_DISMISS_AFTER_SECONDS
 from arrbot.bot.messaging import _edit_or_send, _send_interaction_message
@@ -220,6 +225,26 @@ class RequestCommandsMixin(ArrBotBase):
         )
         display_title = self._format_title_with_season(result.title, season=season)
 
+        series_status = (
+            dup.library_item.series_status
+            if dup.library_item is not None and dup.library_item.series_status
+            else result.series_status
+        )
+        if (
+            media_type == "tv"
+            and season is not None
+            and season.future_seasons
+            and is_series_ended(series_status)
+        ):
+            await _edit_or_send(
+                interaction,
+                f"**{result.title}** has ended and is not eligible for future season requests.",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
         user_req = next(
             (r for r in in_progress_reqs if r.user_id == interaction.user.id),
             None,
@@ -235,7 +260,16 @@ class RequestCommandsMixin(ArrBotBase):
             return
 
         decision = await self.quotas.evaluate_request(
-            interaction.user, additional_gb=result.estimated_size_gb
+            interaction.user,
+            additional_gb=result.estimated_size_gb,
+            media_type=media_type,
+            external_id=result.external_id,
+            season_mode=season.mode if season is not None else None,
+            season_number=(
+                season.season_number
+                if (season is not None and not season.future_seasons)
+                else None
+            ),
         )
         if not decision.allowed:
             await _edit_or_send(

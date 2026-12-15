@@ -35,8 +35,8 @@ Discord bot for requesting and managing media on your "arr" stack.
     - Configurable approval requirements for requests and deletions
 - User request tracking & quotas
     - Limit total GB and/or request count within a configurable rolling day window
-    - Users can inspect their own requests and remaining quota (`/requests me`)
-    - Admins can view per-user request counts and GB totals (`/requests users`)
+    - Users can inspect their own requests and remaining quota (`/me`)
+    - Admins can view per-user request counts and GB totals (`/users`)
 
 # Installing and Configuring
 
@@ -97,6 +97,7 @@ cp config.example.toml ~/.config/arrbot/config.toml
   - `window_days` *(default `7`)*: Rolling window duration in days. Set to `-1` to disable the rolling window and count all requests still linked to the user.
   - `max_gb` *(optional)*: Maximum total GB a user may request within the window (or total linked GB when `window_days = -1`). Set to `-1` or omit to disable.
   - `max_requests` *(optional)*: Maximum number of requests a user may make within the window (or total linked requests when `window_days = -1`). Set to `-1` or omit to disable.
+  - `weighted_requests` *(default `false`)*: When `true`, weight each request's count and GB contribution by `1 / distinct_user_requests`, where `distinct_user_requests` is the number of distinct users with a counted request on that item.
 - **`[database]`** *(optional)*:
   - `path` *(optional)*: Path to the SQLite database file. Defaults to `arrbot.db` in the same directory as the configuration file (e.g. `~/.config/arrbot/arrbot.db` on Linux). Relative paths are resolved relative to the configuration file's directory.
 - **`[logging]`** *(optional)*:

@@ -359,3 +359,103 @@ async def test_attaching_to_existing_item_propagates_status_to_all_users(
         assert reqs[0].status == RequestStatus.COMPLETED
         assert reqs[0].arr_id == 44
     assert (await db.get_request(alice_movie.id)).size_gb == 14.5  # type: ignore[union-attr]
+
+
+async def test_weighted_requests_bot_allows_shared_item_but_blocks_solo_item(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(
+        max_requests=1, max_gb=50.0, weighted_requests=True
+    )
+    alice = _make_user(201, "alice")
+
+    # Alice and Bob share Movie 1 (0.5 each), and Bob also has Movie 2 (1.0)
+    for uid, name in ((201, "alice"), (202, "bob")):
+        await db.create_request(
+            user_id=uid,
+            username=name,
+            media_type="movie",
+            title="Shared Movie",
+            external_id=100,
+            arr_id=10,
+            size_gb=20.0,
+            status=RequestStatus.COMPLETED,
+        )
+    await db.create_request(
+        user_id=202,
+        username="bob",
+        media_type="movie",
+        title="Bob Film",
+        external_id=200,
+        arr_id=20,
+        size_gb=10.0,
+        status=RequestStatus.DOWNLOADING,
+    )
+
+    # Solo Movie 3 -> incoming weight 1.0 -> 0.5 + 1.0 > 1 -> blocked
+    solo_movie = MediaSearchResult(
+        media_type="movie",
+        external_id=300,
+        title="Solo Film",
+        year=2024,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=10.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 300, "title": "Solo Film"},
+    )
+    inter_solo = _make_interaction(alice)
+    await bot._on_request_selected(inter_solo, media_type="movie", result=solo_movie)
+    assert (
+        "Request limit reached: 0.5/1"
+        in inter_solo.response.edit_message.await_args.kwargs["content"]
+    )
+    arr.add_media.assert_not_awaited()
+
+    # Joining Bob's downloading Movie 2 -> incoming weight 0.5 -> 0.5 + 0.5 <= 1 -> allowed
+    bob_movie = MediaSearchResult(
+        media_type="movie",
+        external_id=200,
+        title="Bob Film",
+        year=2024,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=10.0,
+        in_library=True,
+        arr_id=20,
+        raw={"tmdbId": 200, "title": "Bob Film"},
+    )
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="movie",
+            arr_id=20,
+            external_id=200,
+            title="Bob Film",
+            year=2024,
+            size_on_disk_gb=0.0,
+            monitored=True,
+            has_file=False,
+        ),
+        queue_item=QueueItem(
+            media_type="movie",
+            queue_id=5,
+            arr_id=20,
+            external_id=200,
+            title="Bob Film",
+            status="downloading",
+            tracked_download_status="ok",
+            tracked_download_state="downloading",
+            size_gb=10.0,
+            sizeleft_gb=5.0,
+            progress_percent=50.0,
+            timeleft="00:05:00",
+        ),
+    )
+    inter_join = _make_interaction(alice)
+    await bot._on_request_selected(inter_join, media_type="movie", result=bob_movie)
+    assert (
+        "Added you to the active download"
+        in inter_join.response.edit_message.await_args.kwargs["content"]
+    )
+    arr.tag_requester.assert_awaited_once_with("movie", 20, 201)

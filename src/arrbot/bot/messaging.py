@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -34,8 +35,8 @@ def format_title_with_season(
     return f"{title} ({label})" if label else title
 
 
-def _pluralize_request(count: int) -> str:
-    return "request" if count == 1 else "requests"
+def _pluralize_request(count: float) -> str:
+    return "request" if math.isclose(count, 1.0, abs_tol=1e-9) else "requests"
 
 
 def _continuation_title(title: str) -> str:

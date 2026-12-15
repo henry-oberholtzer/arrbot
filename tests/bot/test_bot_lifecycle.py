@@ -36,27 +36,38 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
     top_level = {cmd.name: cmd for cmd in bot.tree.get_commands()}
     assert set(top_level) == {
         "request",
+        "sync",
         "remove",
         "delete",
         "report",
         "resolve",
         "status",
         "help",
-        "requests",
+        "me",
+        "users",
     }
 
     req_sub = {c.name for c in top_level["request"].commands}  # type: ignore[attr-defined]
+    sync_sub = {c.name for c in top_level["sync"].commands}  # type: ignore[attr-defined]
     rem_sub = {c.name for c in top_level["remove"].commands}  # type: ignore[attr-defined]
     del_sub = {c.name for c in top_level["delete"].commands}  # type: ignore[attr-defined]
     rep_sub = {c.name for c in top_level["report"].commands}  # type: ignore[attr-defined]
-    reqs_sub = {c.name for c in top_level["requests"].commands}  # type: ignore[attr-defined]
-    assert req_sub == {"tv", "movie", "sync"}
-    sync_group = {c.name: c for c in top_level["request"].commands}["sync"]  # type: ignore[attr-defined]
-    assert {c.name for c in sync_group.commands} == {"tv", "movie"}
+    assert req_sub == {"tv", "movie"}
+    assert sync_sub == {"tv", "movie"}
     assert rem_sub == {"tv", "movie"}
     assert del_sub == {"tv", "movie"}
     assert rep_sub == {"tv", "movie"}
-    assert reqs_sub == {"me", "users"}
+
+    me_cmd = top_level["me"]
+    assert [c.value for c in me_cmd.parameters[0].choices] == [  # type: ignore[attr-defined]
+        "pending_approval",
+        "approved",
+        "pending",
+        "downloading",
+        "completed",
+        "rejected",
+        "failed",
+    ]
 
     bot.tree.copy_global_to = MagicMock()
     bot.tree.sync = AsyncMock(return_value=[])

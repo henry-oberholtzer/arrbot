@@ -18,7 +18,7 @@ from arrbot.bot.constants import (
 )
 from arrbot.bot.messaging import _send_interaction_message, format_title_with_season
 from arrbot.config import AppConfig
-from arrbot.db import Database
+from arrbot.db import ApprovalStatus, Database
 from arrbot.logger import get_logger, log_api_error
 from arrbot.poller import DownloadPoller
 from arrbot.quotas import QuotaService
@@ -223,11 +223,37 @@ class ArrBotBase(commands.Bot):
         )
 
     async def check_user_quota(
-        self, user: Any, additional_gb: float = 0.0
+        self,
+        user: Any,
+        additional_gb: float = 0.0,
+        *,
+        media_type: str | None = None,
+        external_id: int | None = None,
+        season_mode: str | None = None,
+        season_number: int | None = None,
     ) -> str | None:
         """Return a rejection reason if adding a request would exceed user quotas."""
-        decision = await self.quotas.evaluate_request(user, additional_gb=additional_gb)
+        decision = await self.quotas.evaluate_request(
+            user,
+            additional_gb=additional_gb,
+            media_type=media_type,
+            external_id=external_id,
+            season_mode=season_mode,
+            season_number=season_number,
+        )
         return None if decision.allowed else decision.reason
+
+    async def _cancel_pending_approvals_for_request(
+        self, request_id: int, *, cancelled_by: int
+    ) -> None:
+        """Cancel any unresolved approval rows linked to a request."""
+        for pending in await self.db.list_pending_approvals():
+            if pending.request_id == request_id:
+                await self.db.resolve_approval(
+                    pending.id,
+                    decision=ApprovalStatus.CANCELLED,
+                    decided_by=cancelled_by,
+                )
 
     @staticmethod
     def _format_title_with_season(

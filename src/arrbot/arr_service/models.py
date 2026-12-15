@@ -172,6 +172,11 @@ def is_deletable_library_item(item: LibraryItem) -> bool:
     return True
 
 
+def is_series_ended(series_status: str | None) -> bool:
+    """Return True when a Sonarr series status indicates the show has ended."""
+    return (series_status or "").strip().lower() == "ended"
+
+
 @dataclass(frozen=True, slots=True)
 class QueueItem:
     """Normalized active download queue item from Radarr or Sonarr."""

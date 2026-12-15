@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import discord
@@ -16,24 +16,32 @@ from arrbot.bot.messaging import (
 )
 from arrbot.db import MediaRequest, RequestStatus
 from arrbot.permissions import is_admin
+from arrbot.quotas import RequestItemKey, format_request_count, request_item_key
+
+_UNOWNED_HIDDEN_STATUSES = (
+    RequestStatus.DELETED,
+    RequestStatus.CANCELLED,
+    RequestStatus.PENDING_DELETION,
+)
 
 
 class StatusCommandsMixin(ArrBotBase):
-    """Slash command handlers for ``/status``, ``/requests``, and ``/help``."""
+    """Slash command handlers for ``/status``, ``/me``, ``/users``, and ``/help``."""
 
     def _format_quota_footer(
         self,
         *,
-        request_count: int,
+        request_count: float,
         total_gb: float,
         window_days: int | None,
     ) -> str:
         max_requests = self.config.quotas.effective_max_requests
         max_gb = self.config.quotas.effective_max_gb
+        req_str = format_request_count(request_count)
         req_part = (
-            f"{request_count}/{max_requests} requests"
+            f"{req_str}/{max_requests} requests"
             if max_requests is not None
-            else f"{request_count} requests"
+            else f"{req_str} requests"
         )
         gb_part = (
             f"{total_gb:.1f}/{max_gb:.1f} GB"
@@ -47,11 +55,30 @@ class StatusCommandsMixin(ArrBotBase):
         )
         return f"{prefix}: {req_part} • {gb_part}"
 
-    def _format_request_lines(self, requests: Sequence[MediaRequest]) -> list[str]:
-        return [
-            f"{idx + 1} — **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** [{r.media_type.upper()}, `{r.status.value}`, {r.size_gb:.1f} GB]"
-            for idx, r in enumerate(requests)
-        ]
+    def _format_request_lines(
+        self,
+        requests: Sequence[MediaRequest],
+        *,
+        other_requesters_by_item: Mapping[RequestItemKey, int] | None = None,
+    ) -> list[str]:
+        lines: list[str] = []
+        for idx, r in enumerate(requests):
+            other_count = (
+                other_requesters_by_item.get(request_item_key(r), 0)
+                if other_requesters_by_item is not None
+                and r.status not in _UNOWNED_HIDDEN_STATUSES
+                else 0
+            )
+            shared_suffix = (
+                f", requested by {other_count} other {'user' if other_count == 1 else 'users'}"
+                if other_count > 0
+                else ""
+            )
+            lines.append(
+                f"{idx + 1} — **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** "
+                f"[{r.media_type.upper()}, `{r.status.value}`, {r.size_gb:.1f} GB{shared_suffix}]"
+            )
+        return lines
 
     async def handle_status_command(self, interaction: discord.Interaction) -> None:
         """Display incomplete downloads, completed media, and caller request/quota status."""
@@ -62,9 +89,7 @@ class StatusCommandsMixin(ArrBotBase):
         user_requests = await self.db.list_requests(
             user_id=interaction.user.id, limit=10
         )
-        usage = await self.db.get_user_quota_usage(
-            interaction.user.id, window_days=self.config.quotas.effective_window_days
-        )
+        usage = await self.quotas.get_user_usage(interaction.user.id)
 
         embed = discord.Embed(
             title="Media Status Overview", color=discord.Color.blurple()
@@ -155,9 +180,12 @@ class StatusCommandsMixin(ArrBotBase):
         summary = await self.quotas.get_user_summary(
             interaction.user.id,
             status=normalized_status,
-            exclude_statuses=(RequestStatus.DELETED,),
+            exclude_statuses=_UNOWNED_HIDDEN_STATUSES,
         )
-        lines = self._format_request_lines(summary.requests)
+        lines = self._format_request_lines(
+            summary.requests,
+            other_requesters_by_item=summary.other_requesters_by_item,
+        )
         footer_text = self._format_quota_footer(
             request_count=summary.usage.request_count,
             total_gb=summary.usage.total_gb,
@@ -199,11 +227,14 @@ class StatusCommandsMixin(ArrBotBase):
                 f" over {effective_window}d" if effective_window is not None else ""
             )
             usage_value = (
-                f"{summary.usage.request_count} "
+                f"{format_request_count(summary.usage.request_count)} "
                 f"{_pluralize_request(summary.usage.request_count)}, "
                 f"{summary.usage.total_gb:.1f} GB{window_suffix}"
             )
-            lines = self._format_request_lines(summary.requests)
+            lines = self._format_request_lines(
+                summary.requests,
+                other_requesters_by_item=summary.other_requesters_by_item,
+            )
             for embed in _build_requests_embeds(
                 lines,
                 total_count=len(summary.requests),
@@ -225,7 +256,7 @@ class StatusCommandsMixin(ArrBotBase):
             else f"Last {effective_window} Days"
         )
         lines = [
-            f"• <@{u.user_id}>: **{u.request_count}** {_pluralize_request(u.request_count)}, **{u.total_gb:.1f} GB**"
+            f"• <@{u.user_id}>: **{format_request_count(u.request_count)}** {_pluralize_request(u.request_count)}, **{u.total_gb:.1f} GB**"
             for u in totals
         ]
         for embed in _build_description_embeds(
@@ -262,7 +293,7 @@ class StatusCommandsMixin(ArrBotBase):
 
         info_lines = [
             "- `/status` — View active downloads, completed media, and your quota",
-            "- `/requests me [status]` — View your tracked requests and remaining quota",
+            "- `/me [status]` — View your tracked requests and remaining quota",
             "- `/help` — Show this help message",
         ]
 
@@ -278,9 +309,9 @@ class StatusCommandsMixin(ArrBotBase):
                 (
                     "Admin Commands",
                     [
-                        "- `/requests users [user] [all_time]` — View per-user request counts and GB totals",
-                        "- `/request sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
-                        "- `/request sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
+                        "- `/users [user] [all_time]` — View per-user request counts and GB totals",
+                        "- `/sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
+                        "- `/sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
                         "- `/delete movie <name>` — Completely delete a movie from Radarr regardless of active requests",
                         "- `/delete tv <name>` — Delete a TV series or season from Sonarr regardless of active requests",
                         "- `/resolve <report_id> [note]` — Resolve an open media issue report",

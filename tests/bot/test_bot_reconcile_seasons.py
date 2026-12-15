@@ -264,8 +264,8 @@ async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_l
         ("season", 1, None, RequestStatus.COMPLETED),
     ]
 
-    # /requests me displays season labels
-    me_inter = _make_interaction(user, command_name="requests me")
+    # /me displays season labels
+    me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
     me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
     me_text = me_embed.fields[0].value or ""
@@ -379,3 +379,79 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
     arr.request_series_season.assert_awaited_with(
         15, SeasonSelection(season_number=1), requester_id=201
     )
+
+
+async def test_future_seasons_request_rejected_for_ended_series(make_bot) -> None:
+    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    user = _make_user(201, "alice")
+
+    ended_show = MediaSearchResult(
+        media_type="tv",
+        external_id=9001,
+        title="Ended Show",
+        year=2015,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=10.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tvdbId": 9001, "title": "Ended Show", "status": "ended"},
+        seasons=(SeasonInfo(1, False, 10, 0, 10, 0.0),),
+        series_status="ended",
+    )
+    inter1 = _make_interaction(user)
+    await bot._on_request_selected(
+        inter1,
+        media_type="tv",
+        result=ended_show,
+        season=SeasonSelection(future_seasons=True),
+    )
+    assert (
+        "has ended and is not eligible for future season requests"
+        in inter1.response.edit_message.await_args.kwargs["content"]
+    )
+    arr.add_media.assert_not_awaited()
+    assert await db.list_requests(user_id=201) == []
+
+    # Also rejected when search result appeared continuing but library item is ended
+    stale_result = MediaSearchResult(
+        media_type="tv",
+        external_id=9002,
+        title="Recently Ended Show",
+        year=2020,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=10.0,
+        in_library=True,
+        arr_id=77,
+        raw={"tvdbId": 9002, "title": "Recently Ended Show", "status": "continuing"},
+        seasons=(SeasonInfo(1, True, 10, 10, 10, 10.0),),
+        series_status="continuing",
+    )
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="tv",
+            arr_id=77,
+            external_id=9002,
+            title="Recently Ended Show",
+            year=2020,
+            size_on_disk_gb=10.0,
+            monitored=True,
+            has_file=True,
+            seasons=(SeasonInfo(1, True, 10, 10, 10, 10.0),),
+            series_status="ended",
+        )
+    )
+    inter2 = _make_interaction(user)
+    await bot._on_request_selected(
+        inter2,
+        media_type="tv",
+        result=stale_result,
+        season=SeasonSelection(future_seasons=True),
+    )
+    assert (
+        "has ended and is not eligible for future season requests"
+        in inter2.response.edit_message.await_args.kwargs["content"]
+    )
+    arr.request_series_season.assert_not_awaited()
+    assert await db.list_requests(user_id=201) == []
