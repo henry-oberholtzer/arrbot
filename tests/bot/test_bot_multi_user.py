@@ -254,3 +254,92 @@ async def test_multi_user_tv_request_tags_all_requesters_in_sonarr(make_bot) -> 
         season=SeasonSelection(season_number=1),
     )
     arr.tag_requester.assert_awaited_once_with("tv", 55, 202)
+
+
+async def test_attaching_to_existing_item_propagates_status_to_all_users(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    bob = _make_user(202, "bob")
+
+    # Alice has a PENDING movie; Bob requests it while it is downloading in queue -> both become DOWNLOADING
+    alice_movie = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="movie",
+        title="Dune",
+        external_id=438631,
+        arr_id=None,
+        size_gb=0.0,
+        status=RequestStatus.PENDING,
+    )
+    dune = MediaSearchResult(
+        media_type="movie",
+        external_id=438631,
+        title="Dune",
+        year=2021,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=14.0,
+        in_library=True,
+        arr_id=44,
+        raw={"tmdbId": 438631, "title": "Dune"},
+    )
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="movie",
+            arr_id=44,
+            external_id=438631,
+            title="Dune",
+            year=2021,
+            size_on_disk_gb=0.0,
+            monitored=True,
+            has_file=False,
+        ),
+        queue_item=QueueItem(
+            media_type="movie",
+            queue_id=31,
+            arr_id=44,
+            external_id=438631,
+            title="Dune",
+            status="downloading",
+            tracked_download_status="ok",
+            tracked_download_state="downloading",
+            size_gb=14.0,
+            sizeleft_gb=7.0,
+            progress_percent=50.0,
+            timeleft="00:05:00",
+        ),
+    )
+    await bot._on_request_selected(
+        _make_interaction(bob), media_type="movie", result=dune
+    )
+    arr.tag_requester.assert_awaited_once_with("movie", 44, 202)
+    alice_mid = await db.get_request(alice_movie.id)
+    assert alice_mid is not None
+    assert alice_mid.status == RequestStatus.DOWNLOADING
+    assert alice_mid.arr_id == 44
+
+    # Carol requests Dune after it finished downloading -> all users' rows become COMPLETED with size_gb
+    carol = _make_user(203, "carol")
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="movie",
+            arr_id=44,
+            external_id=438631,
+            title="Dune",
+            year=2021,
+            size_on_disk_gb=14.5,
+            monitored=True,
+            has_file=True,
+        )
+    )
+    await bot._on_request_selected(
+        _make_interaction(carol), media_type="movie", result=dune
+    )
+    for uid in (201, 202, 203):
+        reqs = await db.list_requests(user_id=uid)
+        assert len(reqs) == 1
+        assert reqs[0].status == RequestStatus.COMPLETED
+        assert reqs[0].arr_id == 44
+    assert (await db.get_request(alice_movie.id)).size_gb == 14.5  # type: ignore[union-attr]

@@ -211,7 +211,7 @@ class RequestCommandsMixin(ArrBotBase):
                 else None
             ),
         )
-        is_completed, dup, in_progress_reqs = await self._reconcile_completed_requests(
+        _is_completed, dup, in_progress_reqs = await self._reconcile_completed_requests(
             media_type=media_type,
             external_id=result.external_id,
             dup=dup,
@@ -219,15 +219,6 @@ class RequestCommandsMixin(ArrBotBase):
             season=season,
         )
         display_title = self._format_title_with_season(result.title, season=season)
-        if is_completed:
-            await _edit_or_send(
-                interaction,
-                f"**{display_title}** is already in the library.",
-                embed=None,
-                view=None,
-                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-            )
-            return
 
         user_req = next(
             (r for r in in_progress_reqs if r.user_id == interaction.user.id),
@@ -350,11 +341,42 @@ class RequestCommandsMixin(ArrBotBase):
             resolved_display = self._format_title_with_season(
                 resolved_title, season=season
             )
+            season_info = (
+                dup.library_item.get_season(season.season_number)
+                if (
+                    media_type == "tv"
+                    and season is not None
+                    and not season.future_seasons
+                    and season.season_number is not None
+                )
+                else None
+            )
+            is_already_completed = dup.queue_item is None and (
+                (season_info is not None and season_info.is_completed)
+                if (media_type == "tv" and season is not None)
+                else dup.library_item.has_file
+            )
+            resolved_size = result.estimated_size_gb
+            first_ep_notified = False
             if dup.queue_item is not None:
                 await self.arr.tag_requester(media_type, arr_id, interaction.user.id)
                 req_status = RequestStatus.DOWNLOADING
                 log_status = "joined_downloading"
                 reply = f"Added you to the active download for **{resolved_display}**!"
+            elif is_already_completed:
+                await self.arr.tag_requester(media_type, arr_id, interaction.user.id)
+                req_status = RequestStatus.COMPLETED
+                if season_info is not None and season_info.size_on_disk_gb > 0:
+                    resolved_size = season_info.size_on_disk_gb
+                elif dup.library_item.size_on_disk_gb > 0:
+                    resolved_size = dup.library_item.size_on_disk_gb
+                first_ep_notified = (
+                    media_type == "tv"
+                    and season is not None
+                    and not season.future_seasons
+                )
+                log_status = "joined_completed"
+                reply = f"Added you to **{resolved_display}** (already in library)!"
             elif media_type == "tv" and season is not None:
                 await self.arr.request_series_season(
                     arr_id, season, requester_id=interaction.user.id
@@ -368,6 +390,34 @@ class RequestCommandsMixin(ArrBotBase):
                 req_status = RequestStatus.PENDING
                 log_status = "searched_existing"
                 reply = f"Triggered search for **{resolved_display}**!"
+
+            if req_status == RequestStatus.COMPLETED:
+                await self.db.propagate_item_update(
+                    media_type=media_type,
+                    external_id=result.external_id,
+                    status=RequestStatus.COMPLETED,
+                    from_statuses=(
+                        RequestStatus.APPROVED,
+                        RequestStatus.PENDING,
+                        RequestStatus.DOWNLOADING,
+                    ),
+                    arr_id=arr_id,
+                    size_gb=resolved_size if resolved_size > 0 else None,
+                    first_episode_notified=True if first_ep_notified else None,
+                    season_mode=season_mode,
+                    season_number=season_number,
+                )
+            elif req_status == RequestStatus.DOWNLOADING:
+                await self.db.propagate_item_update(
+                    media_type=media_type,
+                    external_id=result.external_id,
+                    status=RequestStatus.DOWNLOADING,
+                    from_statuses=(RequestStatus.APPROVED, RequestStatus.PENDING),
+                    arr_id=arr_id,
+                    season_mode=season_mode,
+                    season_number=season_number,
+                )
+
             await self.db.create_request(
                 user_id=interaction.user.id,
                 username=str(interaction.user),
@@ -375,12 +425,13 @@ class RequestCommandsMixin(ArrBotBase):
                 title=resolved_title,
                 external_id=result.external_id,
                 arr_id=arr_id,
-                size_gb=result.estimated_size_gb,
+                size_gb=resolved_size,
                 status=req_status,
                 poster_url=result.poster_url,
                 season_number=season_number,
                 season_mode=season_mode,
                 baseline_season_number=baseline_season,
+                first_episode_notified=first_ep_notified,
             )
             log_media_request(
                 user_id=interaction.user.id,
@@ -397,6 +448,15 @@ class RequestCommandsMixin(ArrBotBase):
                 await self.arr.tag_requester(
                     media_type, dup.queue_item.arr_id, interaction.user.id
                 )
+            await self.db.propagate_item_update(
+                media_type=media_type,
+                external_id=result.external_id,
+                status=RequestStatus.DOWNLOADING,
+                from_statuses=(RequestStatus.APPROVED, RequestStatus.PENDING),
+                arr_id=dup.queue_item.arr_id,
+                season_mode=season_mode,
+                season_number=season_number,
+            )
             await self.db.create_request(
                 user_id=interaction.user.id,
                 username=str(interaction.user),

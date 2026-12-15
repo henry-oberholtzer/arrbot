@@ -411,8 +411,10 @@ async def test_request_queues_for_admin_approval_when_enabled(make_bot) -> None:
     )
 
 
-async def test_request_rejects_duplicate_and_quota_exceeded(make_bot) -> None:
-    bot, arr, db, _ = await make_bot(max_requests=1, max_gb=20.0)
+async def test_request_attaches_existing_library_item_blocks_same_user_and_quota(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(max_requests=2, max_gb=30.0)
     await db.create_request(
         user_id=201,
         username="alice",
@@ -423,7 +425,7 @@ async def test_request_rejects_duplicate_and_quota_exceeded(make_bot) -> None:
         status=RequestStatus.COMPLETED,
     )
 
-    # Duplicate in library
+    # Already-downloaded movie in library -> tags requester & records COMPLETED without re-downloading
     arr.check_duplicate.return_value = DuplicateCheckResult(
         library_item=LibraryItem(
             media_type="movie",
@@ -437,7 +439,7 @@ async def test_request_rejects_duplicate_and_quota_exceeded(make_bot) -> None:
         )
     )
     user = _make_user(201, "alice")
-    dup_inter = _make_interaction(user)
+    attach_inter = _make_interaction(user)
     item = MediaSearchResult(
         media_type="movie",
         external_id=27205,
@@ -450,16 +452,43 @@ async def test_request_rejects_duplicate_and_quota_exceeded(make_bot) -> None:
         arr_id=5,
         raw={"tmdbId": 27205, "title": "Inception"},
     )
+    await bot._on_request_selected(attach_inter, media_type="movie", result=item)
+    assert (
+        "Added you to **Inception** (already in library)!"
+        in attach_inter.response.edit_message.await_args.kwargs["content"]
+    )
+    arr.tag_requester.assert_awaited_once_with("movie", 5, 201)
+    arr.add_media.assert_not_awaited()
+    arr.search_existing.assert_not_awaited()
+    alice_reqs = await db.list_requests(user_id=201)
+    inc_req = next(r for r in alice_reqs if r.external_id == 27205)
+    assert inc_req.status == RequestStatus.COMPLETED
+    assert inc_req.size_gb == 10.0
+
+    # Same user requesting the same item again is still blocked
+    dup_inter = _make_interaction(user)
     await bot._on_request_selected(dup_inter, media_type="movie", result=item)
     assert (
-        "already in the library"
+        "You already have an active request for **Inception**"
         in dup_inter.response.edit_message.await_args.kwargs["content"]
     )
 
-    # Quota exceeded (already 1/1 requests)
+    # Quota exceeded (already 2/2 requests) on a new item
     arr.check_duplicate.return_value = DuplicateCheckResult()
+    other_item = MediaSearchResult(
+        media_type="movie",
+        external_id=99999,
+        title="Dune",
+        year=2021,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=5.0,
+        in_library=False,
+        arr_id=None,
+        raw={"tmdbId": 99999, "title": "Dune"},
+    )
     quota_inter = _make_interaction(user)
-    await bot._on_request_selected(quota_inter, media_type="movie", result=item)
+    await bot._on_request_selected(quota_inter, media_type="movie", result=other_item)
     assert (
         "Request limit reached"
         in quota_inter.response.edit_message.await_args.kwargs["content"]
