@@ -115,6 +115,7 @@ Notes:
   - `/status`
   - `/help` (omits admin commands for non-admins)
   - `/me [status]`, `/users [user] [all_time]` (admin-only)
+  - All admin-only top-level commands/groups (`/sync`, `/delete`, `/users`, `/resolve`) set `default_permissions=discord.Permissions(administrator=True)` so Discord hides them from non-admins in the `/` menu, in addition to runtime `is_admin(...)` enforcement.
 - **Request lifecycle nuances**:
   - Multi-user requests are supported: if media is already in the library without files or actively downloading, a second requester can attach a new `MediaRequest` (`PENDING` or `DOWNLOADING`) without duplicating the *arr entry.
   - `_reconcile_completed_requests()` checks Radarr/Sonarr when a `COMPLETED` DB row exists; if the media was removed externally, it marks the stale DB row `DELETED` so the item can be re-requested.
