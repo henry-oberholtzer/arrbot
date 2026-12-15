@@ -100,16 +100,11 @@ async def test_request_movie_search_and_direct_submit(make_bot) -> None:
     assert edit_kwargs["view"] is None
     assert edit_kwargs["delete_after"] == REQUEST_DISMISS_AFTER_SECONDS
 
-    # Before downloading begins, /me and /status label the request as pending
+    # Before downloading begins, /me labels the request as pending
     me_inter = _make_interaction(user, command_name="me")
     await bot.handle_my_requests_command(me_inter)
     me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
     assert "`pending`" in (me_embed.fields[0].value or "")
-
-    status_inter = _make_interaction(user, command_name="status")
-    await bot.handle_status_command(status_inter)
-    status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs["embed"]
-    assert "`pending`" in "\n".join(f.value for f in status_embed.fields if f.value)
 
 
 async def test_request_switching_options_updates_poster_before_submit(make_bot) -> None:
@@ -541,7 +536,7 @@ async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(
     await view.cancel_button.callback(fallback_inter)
     assert prompt_msg.delete.await_count == 2
 
-    # Stats commands (/status, /me, /users) must remain manual-dismiss
+    # Stats commands (/me, /users) must remain manual-dismiss
     await db.create_request(
         user_id=201,
         username="alice",
@@ -550,12 +545,6 @@ async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(
         external_id=27205,
         status=RequestStatus.COMPLETED,
     )
-    status_inter = _make_interaction(user, command_name="status")
-    status_msg = SimpleNamespace(delete=AsyncMock())
-    status_inter.followup.send = AsyncMock(return_value=status_msg)
-    await bot.handle_status_command(status_inter)
-    assert "delete_after" not in status_inter.followup.send.await_args.kwargs
-    status_msg.delete.assert_not_awaited()
 
     me_inter = _make_interaction(user, command_name="me")
     me_msg = SimpleNamespace(delete=AsyncMock())

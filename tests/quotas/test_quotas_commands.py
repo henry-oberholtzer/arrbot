@@ -176,13 +176,6 @@ async def test_max_requests_only_ignores_gb_and_formats_footer_without_denominat
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "7d quota: 2/2 requests • 525.0 GB"
 
-        status_inter = _make_interaction(user)
-        await bot.handle_status_command(status_inter)
-        status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs[
-            "embed"
-        ]
-        assert status_embed.footer.text == "Your 7d quota: 2/2 requests • 525.0 GB"
-
 
 async def test_max_gb_only_allows_many_requests_and_formats_footer_without_denominator(
     tmp_path: Path,
@@ -332,15 +325,6 @@ async def test_weighted_requests_commands_format_fractional_quotas(
 
         alice = _make_user(201, "alice")
         admin = _make_user(100, "admin_bob")
-
-        status_inter = _make_interaction(alice)
-        await bot.handle_status_command(status_inter)
-        status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs[
-            "embed"
-        ]
-        assert (
-            status_embed.footer.text == "Your 7d quota: 1.5/3 requests • 25.0/50.0 GB"
-        )
 
         me_inter = _make_interaction(alice)
         await bot.handle_my_requests_command(me_inter)

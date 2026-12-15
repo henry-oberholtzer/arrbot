@@ -41,7 +41,6 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
         "delete",
         "report",
         "resolve",
-        "status",
         "help",
         "me",
         "users",
@@ -61,7 +60,7 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
     admin_perms = discord.Permissions(administrator=True)
     for admin_cmd_name in ("sync", "delete", "users", "resolve"):
         assert top_level[admin_cmd_name].default_permissions == admin_perms
-    for public_cmd_name in ("request", "remove", "report", "status", "help", "me"):
+    for public_cmd_name in ("request", "remove", "report", "help", "me"):
         assert top_level[public_cmd_name].default_permissions is None
 
     me_cmd = top_level["me"]
@@ -106,7 +105,7 @@ async def test_global_app_command_error_handler(make_bot) -> None:
     await bot.on_app_command_error(inter2, err)
     assert "radarr" in inter2.response.send_message.await_args.kwargs["content"]
 
-    inter3 = _make_interaction(_make_user(201), command_name="status")
+    inter3 = _make_interaction(_make_user(201), command_name="me")
     unexpected = app_commands.CommandInvokeError(
         MagicMock(), RuntimeError("unexpected")
     )

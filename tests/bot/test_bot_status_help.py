@@ -4,69 +4,11 @@ from __future__ import annotations
 
 import discord
 
-from arrbot.arr_service import (
-    LibraryItem,
-    QueueItem,
-    StatusOverview,
-)
 from arrbot.db import (
     RequestStatus,
 )
 
 from .helpers import _make_interaction, _make_user
-
-
-async def test_status_command_builds_embed(make_bot) -> None:
-    bot, arr, db, _ = await make_bot()
-    arr.get_status_overview.return_value = StatusOverview(
-        incomplete=[
-            QueueItem(
-                media_type="movie",
-                queue_id=1,
-                arr_id=10,
-                external_id=100,
-                title="Dune",
-                status="downloading",
-                tracked_download_status="ok",
-                tracked_download_state="downloading",
-                size_gb=10.0,
-                sizeleft_gb=4.0,
-                progress_percent=60.0,
-                timeleft="00:05:00",
-            )
-        ],
-        completed=[
-            LibraryItem(
-                media_type="tv",
-                arr_id=20,
-                external_id=200,
-                title="Severance",
-                year=2022,
-                size_on_disk_gb=20.0,
-                monitored=True,
-                has_file=True,
-            )
-        ],
-    )
-    await db.create_request(
-        user_id=201,
-        username="alice",
-        media_type="movie",
-        title="Dune",
-        external_id=100,
-        size_gb=10.0,
-        status=RequestStatus.DOWNLOADING,
-    )
-
-    inter = _make_interaction(_make_user(201, "alice"), command_name="status")
-    await bot.handle_status_command(inter)
-
-    embed: discord.Embed = inter.followup.send.await_args.kwargs["embed"]
-    assert embed.title == "Media Status Overview"
-    field_values = "\n".join(f.value for f in embed.fields if f.value)
-    assert "Dune" in field_values
-    assert "Severance" in field_values
-    assert "1/5 requests" in (embed.footer.text or "")
 
 
 async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> None:
@@ -104,9 +46,9 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
     assert "- `/report movie <name> <issue>`" in content
     assert "- `/report tv <name> <issue>`" in content
     assert "downloaded media requires admin approval" in content
-    assert "- `/status`" in content
     assert "- `/me [status]`" in content
     assert "- `/help`" in content
+    assert "/status" not in content
     assert "/users" not in content
     assert "/sync" not in content
     assert "/resolve" not in content
