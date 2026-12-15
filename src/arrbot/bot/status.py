@@ -245,14 +245,14 @@ class StatusCommandsMixin(ArrBotBase):
             "- `/request tv <name>` — Search Sonarr and request a TV series",
         ]
 
-        delete_note = (
+        remove_note = (
             " *(downloaded media requires admin approval)*"
             if self.config.approvals.require_for_deletions and not caller_is_admin
             else ""
         )
-        delete_lines = [
-            f"- `/delete movie <name>` — Delete one of your requested movies or cancel a pending request{delete_note}",
-            f"- `/delete tv <name>` — Delete one of your requested TV shows/seasons or cancel a pending request{delete_note}",
+        remove_lines = [
+            f"- `/remove movie <name>` — Remove your request for a movie or cancel a pending request{remove_note}",
+            f"- `/remove tv <name>` — Remove your request for a TV show/season or cancel a pending request{remove_note}",
         ]
 
         report_lines = [
@@ -268,7 +268,7 @@ class StatusCommandsMixin(ArrBotBase):
 
         sections: list[tuple[str, list[str]]] = [
             ("Requests", request_lines),
-            ("Library Management", delete_lines),
+            ("Library Management", remove_lines),
             ("Reports", report_lines),
             ("Status & Info", info_lines),
         ]
@@ -281,7 +281,8 @@ class StatusCommandsMixin(ArrBotBase):
                         "- `/requests users [user] [all_time]` — View per-user request counts and GB totals",
                         "- `/request sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
                         "- `/request sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
-                        "- `/delete movie|tv <name>` — Can also delete or cancel other users' requests and unclaimed library items",
+                        "- `/delete movie <name>` — Completely delete a movie from Radarr regardless of active requests",
+                        "- `/delete tv <name>` — Delete a TV series or season from Sonarr regardless of active requests",
                         "- `/resolve <report_id> [note]` — Resolve an open media issue report",
                     ],
                 )
