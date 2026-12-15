@@ -89,13 +89,6 @@ def register_bot_commands(bot: Any) -> None:
         await bot.handle_delete_command(interaction, media_type="movie", name=name)
 
     @app_commands.command(
-        name="status",
-        description="View active downloads, completed media, and your requests",
-    )
-    async def status_command(interaction: discord.Interaction) -> None:
-        await bot.handle_status_command(interaction)
-
-    @app_commands.command(
         name="help", description="Show available commands and how to use them"
     )
     async def help_command(interaction: discord.Interaction) -> None:
@@ -195,7 +188,6 @@ def register_bot_commands(bot: Any) -> None:
     bot.tree.add_command(delete_group)
     bot.tree.add_command(report_group)
     bot.tree.add_command(resolve_command)
-    bot.tree.add_command(status_command)
     bot.tree.add_command(help_command)
     bot.tree.add_command(me_command)
     bot.tree.add_command(users_command)

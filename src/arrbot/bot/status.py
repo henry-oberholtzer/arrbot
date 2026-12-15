@@ -1,4 +1,4 @@
-"""Status, personal/admin request summaries, and help command handlers for ArrBot."""
+"""Personal/admin request summaries and help command handlers for ArrBot."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ _UNOWNED_HIDDEN_STATUSES = (
 
 
 class StatusCommandsMixin(ArrBotBase):
-    """Slash command handlers for ``/status``, ``/me``, ``/users``, and ``/help``."""
+    """Slash command handlers for ``/me``, ``/users``, and ``/help``."""
 
     def _format_quota_footer(
         self,
@@ -79,83 +79,6 @@ class StatusCommandsMixin(ArrBotBase):
                 f"[{r.media_type.upper()}, `{r.status.value}`, {r.size_gb:.1f} GB{shared_suffix}]"
             )
         return lines
-
-    async def handle_status_command(self, interaction: discord.Interaction) -> None:
-        """Display incomplete downloads, completed media, and caller request/quota status."""
-        if not interaction.response.is_done():
-            await interaction.response.defer(ephemeral=True)
-
-        overview = await self.arr.get_status_overview()
-        user_requests = await self.db.list_requests(
-            user_id=interaction.user.id, limit=10
-        )
-        usage = await self.quotas.get_user_usage(interaction.user.id)
-
-        embed = discord.Embed(
-            title="Media Status Overview", color=discord.Color.blurple()
-        )
-
-        if overview.incomplete:
-            queue_lines = [
-                f"• [{q.media_type.upper()}] **{q.title}** — {q.status} ({q.progress_percent:.0f}%)"
-                for q in overview.incomplete[:10]
-            ]
-            embed.add_field(
-                name=f"Incomplete / Downloading ({len(overview.incomplete)})",
-                value="\n".join(queue_lines),
-                inline=False,
-            )
-        else:
-            embed.add_field(
-                name="Incomplete / Downloading (0)",
-                value="No active downloads in queue.",
-                inline=False,
-            )
-
-        if overview.completed:
-            completed_lines = [
-                f"• [{c.media_type.upper()}] **{c.title}**"
-                for c in overview.completed[:10]
-            ]
-            embed.add_field(
-                name=f"Completed Library Items ({len(overview.completed)})",
-                value="\n".join(completed_lines),
-                inline=False,
-            )
-        else:
-            embed.add_field(
-                name="Completed Library Items (0)",
-                value="No completed items found.",
-                inline=False,
-            )
-
-        if user_requests:
-            req_lines = [
-                f"• #{r.id} [{r.media_type.upper()}] **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** — `{r.status.value}`"
-                for r in user_requests[:10]
-            ]
-            embed.add_field(
-                name="Your Recent Requests",
-                value="\n".join(req_lines),
-                inline=False,
-            )
-        else:
-            embed.add_field(
-                name="Your Recent Requests",
-                value="You have no tracked requests yet.",
-                inline=False,
-            )
-
-        embed.set_footer(
-            text="Your "
-            + self._format_quota_footer(
-                request_count=usage.request_count,
-                total_gb=usage.total_gb,
-                window_days=self.config.quotas.effective_window_days,
-            )
-        )
-
-        await _send_interaction_message(interaction, embed=embed, ephemeral=True)
 
     async def handle_my_requests_command(
         self, interaction: discord.Interaction, *, status: str | None = None
@@ -292,7 +215,6 @@ class StatusCommandsMixin(ArrBotBase):
         ]
 
         info_lines = [
-            "- `/status` — View active downloads, completed media, and your quota",
             "- `/me [status]` — View your tracked requests and remaining quota",
             "- `/help` — Show this help message",
         ]

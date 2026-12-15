@@ -25,10 +25,6 @@ Discord bot for requesting and managing media on your "arr" stack.
 /report movie <name> <issue>
 /resolve <report_id> [note]
 ```
-- View status of active downloads, completed media, and requests (Sonarr & Radarr):
-```
-/status
-```
 - Notifications for completed downloads
 - Discord Admin Approval
     - Require designated admin users or roles to approve actions

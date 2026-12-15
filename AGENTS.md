@@ -112,7 +112,6 @@ Notes:
   - `/delete movie <name>`, `/delete tv <name>` (admin-only; deletes a movie or TV series/season from the Radarr/Sonarr library regardless of active requests)
   - `/report movie <name> <issue>`, `/report tv <name> <issue>` (alerts `admin_channel_id` with admin mentions or falls back to admin DMs)
   - `/resolve <report_id> [note]` (admin-only; updates the alert embed and notifies the reporter via DM with `notification_channel_id` fallback)
-  - `/status`
   - `/help` (omits admin commands for non-admins)
   - `/me [status]`, `/users [user] [all_time]` (admin-only)
   - All admin-only top-level commands/groups (`/sync`, `/delete`, `/users`, `/resolve`) set `default_permissions=discord.Permissions(administrator=True)` so Discord hides them from non-admins in the `/` menu, in addition to runtime `is_admin(...)` enforcement.
