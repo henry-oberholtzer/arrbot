@@ -8,7 +8,6 @@ from typing import Any
 from arrbot.arr_service.library import LibraryMixin
 from arrbot.arr_service.models import (
     ArrServiceError,
-    DuplicateMediaError,
     LibraryItem,
     MediaSearchResult,
     SeasonSelection,
