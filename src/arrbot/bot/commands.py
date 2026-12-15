@@ -95,8 +95,8 @@ def register_bot_commands(bot: Any) -> None:
         await bot.handle_help_command(interaction)
 
     @app_commands.command(
-        name="me",
-        description="View your own requests, statuses, and remaining quota",
+        name="library",
+        description="View your requested library, statuses, and remaining quota",
     )
     @app_commands.describe(status="Optional status filter")
     @app_commands.choices(
@@ -110,11 +110,11 @@ def register_bot_commands(bot: Any) -> None:
             app_commands.Choice(name="Failed", value="failed"),
         ]
     )
-    async def me_command(
+    async def library_command(
         interaction: discord.Interaction,
         status: app_commands.Choice[str] | None = None,
     ) -> None:
-        await bot.handle_my_requests_command(
+        await bot.handle_library_command(
             interaction, status=status.value if status is not None else None
         )
 
@@ -189,6 +189,6 @@ def register_bot_commands(bot: Any) -> None:
     bot.tree.add_command(report_group)
     bot.tree.add_command(resolve_command)
     bot.tree.add_command(help_command)
-    bot.tree.add_command(me_command)
+    bot.tree.add_command(library_command)
     bot.tree.add_command(users_command)
     bot.tree.on_error = bot.on_app_command_error

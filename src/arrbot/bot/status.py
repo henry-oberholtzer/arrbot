@@ -26,7 +26,7 @@ _UNOWNED_HIDDEN_STATUSES = (
 
 
 class StatusCommandsMixin(ArrBotBase):
-    """Slash command handlers for ``/me``, ``/users``, and ``/help``."""
+    """Slash command handlers for ``/library``, ``/users``, and ``/help``."""
 
     def _format_quota_footer(
         self,
@@ -80,10 +80,10 @@ class StatusCommandsMixin(ArrBotBase):
             )
         return lines
 
-    async def handle_my_requests_command(
+    async def handle_library_command(
         self, interaction: discord.Interaction, *, status: str | None = None
     ) -> None:
-        """Show the calling user's requests, statuses, and rolling-window quota."""
+        """Show the calling user's library requests, statuses, and rolling-window quota."""
         normalized_status: str | None = None
         if status is not None:
             try:
@@ -114,9 +114,7 @@ class StatusCommandsMixin(ArrBotBase):
             total_gb=summary.usage.total_gb,
             window_days=self.config.quotas.effective_window_days,
         )
-        for embed in _build_requests_embeds(
-            lines, total_count=len(summary.requests), footer_text=footer_text
-        ):
+        for embed in _build_requests_embeds(lines, footer_text=footer_text):
             await _send_interaction_message(interaction, embed=embed, ephemeral=True)
 
     async def handle_admin_user_requests_command(
@@ -160,9 +158,7 @@ class StatusCommandsMixin(ArrBotBase):
             )
             for embed in _build_requests_embeds(
                 lines,
-                total_count=len(summary.requests),
                 title=f"Request Summary for {target_user}",
-                field_label="Tracked Requests",
                 empty_value=None,
                 color=discord.Color.teal(),
                 leading_field=(usage_label, usage_value),
@@ -215,7 +211,7 @@ class StatusCommandsMixin(ArrBotBase):
         ]
 
         info_lines = [
-            "- `/me [status]` — View your tracked requests and remaining quota",
+            "- `/library [status]` — View your tracked requests and remaining quota",
             "- `/help` — Show this help message",
         ]
 
