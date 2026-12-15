@@ -98,8 +98,9 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
     assert "- `/request tv <name>`" in content
     assert "/request remove" not in content
     assert "<#8888>" not in content
-    assert "- `/delete movie <name>`" in content
-    assert "- `/delete tv <name>`" in content
+    assert "- `/remove movie <name>`" in content
+    assert "- `/remove tv <name>`" in content
+    assert "/delete" not in content
     assert "- `/report movie <name> <issue>`" in content
     assert "- `/report tv <name> <issue>`" in content
     assert "downloaded media requires admin approval" in content
@@ -135,6 +136,8 @@ async def test_help_command_shows_admin_commands_for_admin_user_and_role(
         assert "- `/requests users [user] [all_time]`" in admin_section
         assert "- `/request sync movie`" in admin_section
         assert "- `/request sync tv`" in admin_section
+        assert "- `/delete movie <name>`" in admin_section
+        assert "- `/delete tv <name>`" in admin_section
         assert "- `/resolve <report_id> [note]`" in admin_section
         assert "requires admin approval" not in content
 

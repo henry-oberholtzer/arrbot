@@ -320,7 +320,7 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
         season_number=2,
     )
     cancel_inter = _make_interaction(user)
-    await bot._on_delete_confirmed(
+    await bot._on_remove_confirmed(
         cancel_inter,
         LibraryItem(
             media_type="tv",

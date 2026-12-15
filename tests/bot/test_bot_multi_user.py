@@ -90,17 +90,33 @@ async def test_multiple_users_can_request_same_item_and_safe_cancel_delete(
     active_reqs = await db.find_active_requests(media_type="tv", external_id=371980)
     assert [r.user_id for r in active_reqs] == [201, 202]
 
-    # Alice cancels her incomplete request via /delete -> queue download is kept for Bob
+    # Alice cancels her incomplete request via /remove -> queue download is kept for Bob
     lib_item = arr.check_duplicate.return_value.library_item
     assert lib_item is not None
-    await bot._on_delete_confirmed(_make_interaction(alice), lib_item)
+    await bot._on_remove_confirmed(_make_interaction(alice), lib_item)
     arr.remove_from_queue.assert_not_awaited()
     assert (await db.get_request(active_reqs[0].id)).status == RequestStatus.CANCELLED  # type: ignore[union-attr]
     assert (await db.get_request(active_reqs[1].id)).status == RequestStatus.DOWNLOADING  # type: ignore[union-attr]
 
-    # Admin deleting the item marks all remaining active requests as DELETED
+    # Admin using /remove on a shared pending item ALSO keeps queue download for Bob
+    admin = _make_user(100, "admin")
+    admin_req = await db.create_request(
+        user_id=100,
+        username="admin",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=55,
+        status=RequestStatus.DOWNLOADING,
+    )
+    await bot._on_remove_confirmed(_make_interaction(admin), lib_item)
+    arr.remove_from_queue.assert_not_awaited()
+    assert (await db.get_request(admin_req.id)).status == RequestStatus.CANCELLED  # type: ignore[union-attr]
+    assert (await db.get_request(active_reqs[1].id)).status == RequestStatus.DOWNLOADING  # type: ignore[union-attr]
+
+    # Admin /delete removes the item immediately regardless of remaining requests
     await bot._on_delete_confirmed(
-        _make_interaction(_make_user(100, "admin")),
+        _make_interaction(admin),
         LibraryItem(
             media_type="tv",
             arr_id=55,
