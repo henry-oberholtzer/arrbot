@@ -343,3 +343,107 @@ async def test_season_scoped_requests_approvals_and_milestones(db: Database) -> 
             external_id=1,
             season_mode="season",
         )
+
+
+async def test_propagate_item_update_across_users_and_seasons(db: Database) -> None:
+    # Shared movie across two users with PENDING + APPROVED, plus unrelated Season 1 / Season 2
+    m1 = await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        size_gb=0.0,
+        status=RequestStatus.PENDING,
+    )
+    m2 = await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        size_gb=8.0,
+        status=RequestStatus.APPROVED,
+    )
+    m_pending_approval = await db.create_request(
+        user_id=30,
+        username="charlie",
+        media_type="movie",
+        title="Inception",
+        external_id=27205,
+        size_gb=8.0,
+        status=RequestStatus.PENDING_APPROVAL,
+    )
+
+    updated = await db.propagate_item_update(
+        media_type="movie",
+        external_id=27205,
+        status=RequestStatus.COMPLETED,
+        from_statuses=(
+            RequestStatus.APPROVED,
+            RequestStatus.PENDING,
+            RequestStatus.DOWNLOADING,
+        ),
+        arr_id=77,
+        size_gb=12.4,
+    )
+    assert [r.id for r in updated] == [m1.id, m2.id]
+    r1 = await db.get_request(m1.id)
+    r2 = await db.get_request(m2.id)
+    r3 = await db.get_request(m_pending_approval.id)
+    assert r1 is not None and r1.status == RequestStatus.COMPLETED and r1.arr_id == 77
+    assert r1.size_gb == pytest.approx(12.4)
+    # Non-zero size_gb is preserved while status/arr_id propagate
+    assert r2 is not None and r2.status == RequestStatus.COMPLETED and r2.arr_id == 77
+    assert r2.size_gb == pytest.approx(8.0)
+    # PENDING_APPROVAL is untouched until admin approval
+    assert r3 is not None and r3.status == RequestStatus.PENDING_APPROVAL
+
+    # TV future requests respect baseline_season_number < target_future_season
+    fut_old = await db.create_request(
+        user_id=10,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.PENDING,
+        season_mode="future",
+        baseline_season_number=2,
+    )
+    fut_new = await db.create_request(
+        user_id=20,
+        username="bob",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        status=RequestStatus.PENDING,
+        season_mode="future",
+        baseline_season_number=3,
+    )
+    fut_updated = await db.propagate_item_update(
+        media_type="tv",
+        external_id=371980,
+        status=RequestStatus.COMPLETED,
+        from_statuses=(RequestStatus.PENDING,),
+        tracked_season_number=3,
+        season_mode="future",
+        target_future_season=3,
+    )
+    assert [r.id for r in fut_updated] == [fut_old.id]
+    assert (await db.get_request(fut_new.id)).status == RequestStatus.PENDING  # type: ignore[union-attr]
+
+    with pytest.raises(ValueError, match="negative"):
+        await db.propagate_item_update(
+            media_type="movie",
+            external_id=1,
+            status=RequestStatus.COMPLETED,
+            from_statuses=(RequestStatus.PENDING,),
+            size_gb=-1.0,
+        )
+    with pytest.raises(ValueError, match="from_statuses"):
+        await db.propagate_item_update(
+            media_type="movie",
+            external_id=1,
+            status=RequestStatus.COMPLETED,
+            from_statuses=(),
+        )
