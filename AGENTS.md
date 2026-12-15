@@ -113,7 +113,7 @@ Notes:
   - `/report movie <name> <issue>`, `/report tv <name> <issue>` (alerts `admin_channel_id` with admin mentions or falls back to admin DMs)
   - `/resolve <report_id> [note]` (admin-only; updates the alert embed and notifies the reporter via DM with `notification_channel_id` fallback)
   - `/help` (omits admin commands for non-admins)
-  - `/me [status]`, `/users [user] [all_time]` (admin-only)
+  - `/library [status]`, `/users [user] [all_time]` (admin-only)
   - All admin-only top-level commands/groups (`/sync`, `/delete`, `/users`, `/resolve`) set `default_permissions=discord.Permissions(administrator=True)` so Discord hides them from non-admins in the `/` menu, in addition to runtime `is_admin(...)` enforcement.
 - **Request lifecycle nuances**:
   - Multi-user requests are supported: if media is already in the library without files or actively downloading, a second requester can attach a new `MediaRequest` (`PENDING` or `DOWNLOADING`) without duplicating the *arr entry.
@@ -138,7 +138,7 @@ Notes:
 - **Discord Interaction & Embed Limits**:
   - Use `_send_interaction_message()` and `_edit_or_send()` in `arrbot/bot/messaging.py` so deferred vs. unresponded interactions and optional `delete_after` timers behave consistently.
   - Keep `discord.SelectOption` lists to at most 25 items and truncate labels/descriptions to 100 chars (`_truncate`).
-  - Keep embed titles <= 256 chars, field values <= 1024 chars (`_chunk_lines`), and paginate multi-embed responses within Discord's total character/field budgets (`_build_requests_embeds`).
+  - Keep embed titles <= 256 chars, embed descriptions <= 4096 chars (`_chunk_lines`), and paginate multi-embed responses within Discord's total character budgets (`_build_requests_embeds`).
   - Only pass `http://` or `https://` URLs (`is_http_url`) to `embed.set_image()`.
 
 ## Testing Conventions

@@ -31,7 +31,7 @@ Discord bot for requesting and managing media on your "arr" stack.
     - Configurable approval requirements for requests and deletions
 - User request tracking & quotas
     - Limit total GB and/or request count within a configurable rolling day window
-    - Users can inspect their own requests and remaining quota (`/me`)
+    - Users can inspect their own requests and remaining quota (`/library`)
     - Admins can view per-user request counts and GB totals (`/users`)
 
 # Installing and Configuring
