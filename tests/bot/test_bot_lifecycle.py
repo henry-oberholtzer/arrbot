@@ -58,6 +58,12 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
     assert del_sub == {"tv", "movie"}
     assert rep_sub == {"tv", "movie"}
 
+    admin_perms = discord.Permissions(administrator=True)
+    for admin_cmd_name in ("sync", "delete", "users", "resolve"):
+        assert top_level[admin_cmd_name].default_permissions == admin_perms
+    for public_cmd_name in ("request", "remove", "report", "status", "help", "me"):
+        assert top_level[public_cmd_name].default_permissions is None
+
     me_cmd = top_level["me"]
     assert [c.value for c in me_cmd.parameters[0].choices] == [  # type: ignore[attr-defined]
         "pending_approval",

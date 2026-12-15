@@ -28,6 +28,7 @@ def register_bot_commands(bot: Any) -> None:
     sync_group = app_commands.Group(
         name="sync",
         description="Admin: sync Radarr or Sonarr tags with tracked requests",
+        default_permissions=discord.Permissions(administrator=True),
     )
 
     @sync_group.command(
@@ -68,6 +69,7 @@ def register_bot_commands(bot: Any) -> None:
     delete_group = app_commands.Group(
         name="delete",
         description="Admin: delete media or a TV season from the library",
+        default_permissions=discord.Permissions(administrator=True),
     )
 
     @delete_group.command(
@@ -127,6 +129,7 @@ def register_bot_commands(bot: Any) -> None:
         name="users",
         description="Admin: view per-user request counts and GB totals",
     )
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
         user="Optional specific user to inspect",
         all_time="Include all-time totals instead of only the rolling quota window",
@@ -176,6 +179,7 @@ def register_bot_commands(bot: Any) -> None:
     @app_commands.command(
         name="resolve", description="Admin: resolve an open media issue report"
     )
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
         report_id="Numeric ID of the report to resolve",
         note="Optional resolution note to share with the reporter",
