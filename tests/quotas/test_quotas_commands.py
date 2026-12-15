@@ -127,7 +127,7 @@ async def test_max_requests_only_ignores_gb_and_formats_footer_without_denominat
     async with Database(cfg.database.path) as db:
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201, "alice")
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+        now = datetime.now(UTC)
 
         await db.create_request(
             user_id=201,
@@ -191,7 +191,7 @@ async def test_max_gb_only_allows_many_requests_and_formats_footer_without_denom
     async with Database(cfg.database.path) as db:
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201, "alice")
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+        now = datetime.now(UTC)
 
         for idx in range(1, 5):
             await db.create_request(
@@ -250,7 +250,7 @@ async def test_both_limits_disabled_allows_all_and_formats_plain_totals(
     async with Database(cfg.database.path) as db:
         quotas = QuotaService(config=cfg, db=db)
         user = _make_user(201, "alice")
-        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+        now = datetime.now(UTC)
 
         await db.create_request(
             user_id=201,
