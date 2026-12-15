@@ -425,3 +425,138 @@ async def test_approve_tv_season_delete_partial_and_full_series(tmp_path: Path) 
         notif_ch.send.assert_not_awaited()
     finally:
         await db.close()
+
+
+async def test_approve_request_on_already_completed_movie_and_tv_season_tags_and_propagates(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    db = Database(cfg.database.path)
+    await db.initialize()
+    try:
+        arr = _make_mock_arr()
+        requester = _make_user(202, "bob")
+        bot = SimpleNamespace(
+            add_view=MagicMock(),
+            get_user=MagicMock(return_value=requester),
+            fetch_user=AsyncMock(return_value=requester),
+            get_channel=MagicMock(return_value=None),
+        )
+        workflow = ApprovalWorkflow(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        # Existing PENDING movie request from Alice + new approval from Bob on completed Radarr movie
+        alice_movie = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            size_gb=0.0,
+            status=RequestStatus.PENDING,
+        )
+        bob_movie = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            size_gb=0.0,
+            status=RequestStatus.PENDING_APPROVAL,
+        )
+        app_movie = await db.create_approval(
+            action_type=ApprovalActionType.REQUEST,
+            requester_id=202,
+            requester_name="bob",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            request_id=bob_movie.id,
+        )
+        arr.check_duplicate.return_value = DuplicateCheckResult(
+            library_item=LibraryItem(
+                media_type="movie",
+                arr_id=77,
+                external_id=27205,
+                title="Inception",
+                year=2010,
+                size_on_disk_gb=12.5,
+                monitored=True,
+                has_file=True,
+            )
+        )
+        view_movie = ApprovalView(approval_id=app_movie.id, workflow=workflow)
+        await view_movie.approve_button.callback(
+            _make_interaction(_make_user(100, "admin"))
+        )
+        arr.tag_requester.assert_awaited_once_with("movie", 77, 202)
+        arr.search_existing.assert_not_awaited()
+        for req_id in (alice_movie.id, bob_movie.id):
+            row = await db.get_request(req_id)
+            assert row is not None
+            assert row.status == RequestStatus.COMPLETED
+            assert row.arr_id == 77
+            assert row.size_gb == 12.5
+
+        # Completed TV Season 1 approval -> tags Sonarr & propagates COMPLETED
+        arr.tag_requester.reset_mock()
+        alice_tv = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            size_gb=0.0,
+            status=RequestStatus.DOWNLOADING,
+            season_mode="season",
+            season_number=1,
+        )
+        bob_tv = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            size_gb=0.0,
+            status=RequestStatus.PENDING_APPROVAL,
+            season_mode="season",
+            season_number=1,
+        )
+        app_tv = await db.create_approval(
+            action_type=ApprovalActionType.REQUEST,
+            requester_id=202,
+            requester_name="bob",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            request_id=bob_tv.id,
+            season_mode="season",
+            season_number=1,
+        )
+        arr.check_duplicate.return_value = DuplicateCheckResult(
+            library_item=LibraryItem(
+                media_type="tv",
+                arr_id=88,
+                external_id=371980,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=18.0,
+                monitored=True,
+                has_file=True,
+                seasons=(SeasonInfo(1, True, 9, 9, 9, 18.0),),
+            )
+        )
+        view_tv = ApprovalView(approval_id=app_tv.id, workflow=workflow)
+        await view_tv.approve_button.callback(
+            _make_interaction(_make_user(100, "admin"))
+        )
+        arr.tag_requester.assert_awaited_once_with("tv", 88, 202)
+        arr.request_series_season.assert_not_awaited()
+        for req_id in (alice_tv.id, bob_tv.id):
+            row = await db.get_request(req_id)
+            assert row is not None
+            assert row.status == RequestStatus.COMPLETED
+            assert row.arr_id == 88
+            assert row.size_gb == 18.0
+            assert row.first_episode_notified is True
+    finally:
+        await db.close()

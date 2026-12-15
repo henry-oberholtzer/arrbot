@@ -16,7 +16,6 @@ _EMBED_TITLE_MAX = 256
 _EMBED_DESCRIPTION_MAX = 4096
 _EMBED_FIELD_VALUE_MAX = 1024
 _EMBED_TOTAL_CHAR_BUDGET = 5500
-_EMBED_MAX_FIELDS = 25
 
 
 def format_title_with_season(
@@ -71,71 +70,65 @@ def _chunk_lines(
 def _build_requests_embeds(
     lines: Sequence[str],
     *,
-    total_count: int,
     footer_text: str | None = None,
-    title: str = "Your Requests",
-    field_label: str = "Tracked Requests",
+    title: str = "Your Library",
     empty_value: str | None = "No matching requests found.",
     color: discord.Color | None = None,
     leading_field: tuple[str, str] | None = None,
 ) -> list[discord.Embed]:
-    """Build one or more embeds displaying all request lines within Discord embed limits."""
+    """Build one or more embeds displaying request lines in descriptions within Discord limits."""
     embed_color = color if color is not None else discord.Color.blue()
     safe_title = _truncate(title, _EMBED_TITLE_MAX)
     cont_title = _continuation_title(safe_title)
     footer_len = len(footer_text) if footer_text is not None else 0
-
-    def _new_embed(embed_title: str) -> tuple[discord.Embed, int]:
-        embed = discord.Embed(title=embed_title, color=embed_color)
-        return embed, len(embed.title or "")
+    lead_prefix = (
+        f"**{leading_field[0]}:** {_truncate(leading_field[1], _EMBED_FIELD_VALUE_MAX)}"
+        if leading_field is not None
+        else None
+    )
 
     if not lines:
-        embed, _ = _new_embed(safe_title)
-        if leading_field is not None:
-            embed.add_field(
-                name=leading_field[0],
-                value=_truncate(leading_field[1], _EMBED_FIELD_VALUE_MAX),
-                inline=False,
-            )
-        if empty_value is not None:
-            embed.add_field(
-                name=f"{field_label} (0)",
-                value=empty_value,
-                inline=False,
-            )
+        if lead_prefix is not None and empty_value is None:
+            description = lead_prefix
+        elif lead_prefix is not None and empty_value is not None:
+            description = f"{lead_prefix}\n\n{empty_value}"
+        else:
+            description = empty_value or ""
+        embed = discord.Embed(
+            title=safe_title,
+            description=_truncate(description, _EMBED_DESCRIPTION_MAX),
+            color=embed_color,
+        )
         if footer_text is not None:
             embed.set_footer(text=footer_text)
         return [embed]
 
-    chunks = _chunk_lines(lines)
+    lead_overhead = len(lead_prefix) + 2 if lead_prefix is not None else 0
+    max_title_len = max(len(safe_title), len(cont_title))
+    max_desc = max(
+        1,
+        min(
+            _EMBED_DESCRIPTION_MAX - lead_overhead,
+            _EMBED_TOTAL_CHAR_BUDGET - max_title_len - footer_len - lead_overhead - 16,
+        ),
+    )
+    chunks = _chunk_lines(lines, max_chars=max_desc)
     embeds: list[discord.Embed] = []
-    current, current_chars = _new_embed(safe_title)
-    if leading_field is not None:
-        lead_name, lead_value = leading_field
-        lead_value = _truncate(lead_value, _EMBED_FIELD_VALUE_MAX)
-        current.add_field(name=lead_name, value=lead_value, inline=False)
-        current_chars += len(lead_name) + len(lead_value)
-
     for idx, chunk in enumerate(chunks):
-        field_name = (
-            f"{field_label} ({total_count})" if idx == 0 else f"{field_label} (cont.)"
+        description = (
+            f"{lead_prefix}\n\n{chunk}"
+            if idx == 0 and lead_prefix is not None
+            else chunk
         )
-        added_chars = len(field_name) + len(chunk)
-        if current.fields and (
-            len(current.fields) >= _EMBED_MAX_FIELDS
-            or current_chars + added_chars + footer_len > _EMBED_TOTAL_CHAR_BUDGET
-        ):
-            embeds.append(current)
-            current, current_chars = _new_embed(cont_title)
-            field_name = f"{field_label} (cont.)"
-            added_chars = len(field_name) + len(chunk)
-
-        current.add_field(name=field_name, value=chunk, inline=False)
-        current_chars += added_chars
-
+        embeds.append(
+            discord.Embed(
+                title=safe_title if idx == 0 else cont_title,
+                description=description,
+                color=embed_color,
+            )
+        )
     if footer_text is not None:
-        current.set_footer(text=footer_text)
-    embeds.append(current)
+        embeds[-1].set_footer(text=footer_text)
     return embeds
 
 

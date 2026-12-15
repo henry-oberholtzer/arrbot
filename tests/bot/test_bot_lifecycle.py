@@ -37,26 +37,34 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
     assert set(top_level) == {
         "request",
         "sync",
+        "remove",
         "delete",
         "report",
         "resolve",
-        "status",
         "help",
-        "me",
+        "library",
         "users",
     }
 
     req_sub = {c.name for c in top_level["request"].commands}  # type: ignore[attr-defined]
     sync_sub = {c.name for c in top_level["sync"].commands}  # type: ignore[attr-defined]
+    rem_sub = {c.name for c in top_level["remove"].commands}  # type: ignore[attr-defined]
     del_sub = {c.name for c in top_level["delete"].commands}  # type: ignore[attr-defined]
     rep_sub = {c.name for c in top_level["report"].commands}  # type: ignore[attr-defined]
     assert req_sub == {"tv", "movie"}
     assert sync_sub == {"tv", "movie"}
+    assert rem_sub == {"tv", "movie"}
     assert del_sub == {"tv", "movie"}
     assert rep_sub == {"tv", "movie"}
 
-    me_cmd = top_level["me"]
-    assert [c.value for c in me_cmd.parameters[0].choices] == [  # type: ignore[attr-defined]
+    admin_perms = discord.Permissions(administrator=True)
+    for admin_cmd_name in ("sync", "delete", "users", "resolve"):
+        assert top_level[admin_cmd_name].default_permissions == admin_perms
+    for public_cmd_name in ("request", "remove", "report", "help", "library"):
+        assert top_level[public_cmd_name].default_permissions is None
+
+    library_cmd = top_level["library"]
+    assert [c.value for c in library_cmd.parameters[0].choices] == [  # type: ignore[attr-defined]
         "pending_approval",
         "approved",
         "pending",
@@ -97,7 +105,7 @@ async def test_global_app_command_error_handler(make_bot) -> None:
     await bot.on_app_command_error(inter2, err)
     assert "radarr" in inter2.response.send_message.await_args.kwargs["content"]
 
-    inter3 = _make_interaction(_make_user(201), command_name="status")
+    inter3 = _make_interaction(_make_user(201), command_name="library")
     unexpected = app_commands.CommandInvokeError(
         MagicMock(), RuntimeError("unexpected")
     )
@@ -209,12 +217,12 @@ async def test_request_commands_allowed_in_any_channel_when_notification_channel
     arr.search.assert_awaited_once_with("tv", "Severance", limit=10)
     followup_msg.delete.assert_awaited_once_with(delay=REQUEST_DISMISS_AFTER_SECONDS)
 
-    # /delete also works outside notification_channel_id
-    delete_inter = _make_interaction(user, command_name="delete tv", channel_id=1111)
-    await bot.handle_delete_command(delete_inter, media_type="tv", name="Severance")
+    # /remove also works outside notification_channel_id
+    remove_inter = _make_interaction(user, command_name="remove tv", channel_id=1111)
+    await bot.handle_remove_command(remove_inter, media_type="tv", name="Severance")
     assert (
         "No active or pending tv in your requests"
-        in delete_inter.followup.send.await_args.kwargs["content"]
+        in remove_inter.followup.send.await_args.kwargs["content"]
     )
 
 

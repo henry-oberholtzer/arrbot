@@ -144,7 +144,9 @@ async def test_quota_request_count_boundary_window_expiration_and_admin_bypass(
         assert d_over.allowed is False
         assert d_over.violation_type == "max_requests"
         assert "Request limit reached: 2/2" in (d_over.reason or "")
-        assert "delete a request before submitting" in (d_over.reason or "")
+        assert "remove a request with `/remove` before submitting" in (
+            d_over.reason or ""
+        )
         await db.update_request_status(pending_req.id, RequestStatus.CANCELLED)
 
         # Cancelling an incomplete request does NOT bypass max_requests
@@ -316,7 +318,7 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
         assert d_req.violation_type == "max_requests"
         assert (
             d_req.reason
-            == "Request limit reached: 2/2 active requests. You need to delete a request before submitting a new one."
+            == "Request limit reached: 2/2 active requests. You need to remove a request with `/remove` before submitting a new one."
         )
 
         # Unlink the oldest request (e.g. nominated for deletion) -> frees count & GB
@@ -354,7 +356,7 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
         assert d_gb.violation_type == "max_gb"
         assert (
             d_gb.reason
-            == "Storage quota exceeded: 55.0 GB used (limit: 50.0 GB). Delete items until you are below the limit."
+            == "Storage quota exceeded: 55.0 GB used (limit: 50.0 GB). Remove items with `/remove` until you are below the limit."
         )
 
         # Deleting the 40 GB film drops usage to 15.0 GB (< 50.0) -> allowed again
@@ -379,26 +381,20 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
         bot = ArrBot(cfg, db=db, arr=arr)
 
         me_inter = _make_interaction(user)
-        await bot.handle_my_requests_command(me_inter)
+        await bot.handle_library_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "Quota: 1/2 requests • 15.0/50.0 GB"
-        assert "Deleted Movie" not in (me_embed.fields[0].value or "")
-        assert "Older Series" in (me_embed.fields[0].value or "")
-
-        status_inter = _make_interaction(user)
-        await bot.handle_status_command(status_inter)
-        status_embed: discord.Embed = status_inter.followup.send.await_args.kwargs[
-            "embed"
-        ]
-        assert status_embed.footer.text == "Your Quota: 1/2 requests • 15.0/50.0 GB"
+        assert "Deleted Movie" not in (me_embed.description or "")
+        assert "Older Series" in (me_embed.description or "")
 
         target_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(target_inter, target_user=user)
         target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs[
             "embed"
         ]
-        assert target_embed.fields[0].name == "Active Quota Usage"
-        assert target_embed.fields[0].value == "1 request, 15.0 GB"
+        assert "**Active Quota Usage:** 1 request, 15.0 GB" in (
+            target_embed.description or ""
+        )
 
         all_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(all_inter, all_time=False)

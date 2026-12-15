@@ -378,3 +378,108 @@ async def test_poller_loop_interval_and_error_handler(
             "service='poller'" in rec.getMessage() and "boom" in rec.getMessage()
             for rec in caplog.records
         )
+
+
+async def test_poll_once_propagates_downloading_and_completed_across_all_users_on_item(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    async with Database(cfg.database.path) as db:
+        req_alice = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            size_gb=0.0,
+            status=RequestStatus.PENDING,
+        )
+        req_bob = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            size_gb=0.0,
+            status=RequestStatus.DOWNLOADING,
+        )
+        req_carol = await db.create_request(
+            user_id=203,
+            username="carol",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            size_gb=0.0,
+            status=RequestStatus.APPROVED,
+        )
+
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(
+                return_value=[
+                    QueueItem(
+                        media_type="movie",
+                        queue_id=1,
+                        arr_id=77,
+                        external_id=27205,
+                        title="Inception",
+                        status="downloading",
+                        tracked_download_status="ok",
+                        tracked_download_state="downloading",
+                        size_gb=12.0,
+                        sizeleft_gb=6.0,
+                        progress_percent=50.0,
+                        timeleft="00:05:00",
+                    )
+                ]
+            ),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="movie",
+                        arr_id=77,
+                        external_id=27205,
+                        title="Inception",
+                        year=2010,
+                        size_on_disk_gb=0.0,
+                        monitored=True,
+                        has_file=False,
+                    )
+                ]
+            ),
+            get_history=AsyncMock(return_value=[]),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        # Tick 1: queued -> all rows become DOWNLOADING with arr_id=77
+        assert await poller.poll_once() == 0
+        for req_id in (req_alice.id, req_bob.id, req_carol.id):
+            row = await db.get_request(req_id)
+            assert row is not None
+            assert row.status == RequestStatus.DOWNLOADING
+            assert row.arr_id == 77
+
+        # Tick 2: completed -> all rows become COMPLETED with size_gb and 1 combined notification
+        arr.get_queue.return_value = []
+        arr.list_library.return_value = [
+            LibraryItem(
+                media_type="movie",
+                arr_id=77,
+                external_id=27205,
+                title="Inception",
+                year=2010,
+                size_on_disk_gb=12.4,
+                monitored=True,
+                has_file=True,
+            )
+        ]
+        assert await poller.poll_once() == 3
+        channel.send.assert_awaited_once()
+        msg = channel.send.await_args.args[0]
+        assert all(f"<@{uid}>" in msg for uid in (201, 202, 203))
+        for req_id in (req_alice.id, req_bob.id, req_carol.id):
+            row = await db.get_request(req_id)
+            assert row is not None
+            assert row.status == RequestStatus.COMPLETED
+            assert row.size_gb == pytest.approx(12.4)

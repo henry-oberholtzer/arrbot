@@ -129,7 +129,7 @@ class QuotaService:
                     reason=(
                         f"Storage quota exceeded: {usage.total_gb:.1f} GB used "
                         f"(limit: {max_gb:.1f} GB{scope}). "
-                        "Delete items until you are below the limit."
+                        "Remove items with `/remove` until you are below the limit."
                     ),
                     usage=usage,
                     remaining_requests=rem_reqs,
@@ -173,7 +173,7 @@ class QuotaService:
                 bypassed=False,
                 reason=(
                     f"Request limit reached: {used_str}/{max_requests} "
-                    f"{scope}{detail}. You need to delete a request before submitting a new one."
+                    f"{scope}{detail}. You need to remove a request with `/remove` before submitting a new one."
                 ),
                 usage=usage,
                 remaining_requests=0,

@@ -58,15 +58,43 @@ async def _execute_tv_season_request(
 ) -> tuple[bool, str]:
     assert dup.library_item is not None
     season_completed = False
+    s_info = None
     if not season.future_seasons and season.season_number is not None:
         s_info = dup.library_item.get_season(season.season_number)
         season_completed = s_info is not None and s_info.is_completed
     if season_completed:
+        await arr.tag_requester(
+            approval.media_type,
+            dup.library_item.arr_id,
+            approval.requester_id,
+        )
+        resolved_size = (
+            s_info.size_on_disk_gb
+            if s_info is not None and s_info.size_on_disk_gb > 0
+            else None
+        )
+        await db.propagate_item_update(
+            media_type=approval.media_type,
+            external_id=approval.external_id,
+            status=RequestStatus.COMPLETED,
+            from_statuses=(
+                RequestStatus.APPROVED,
+                RequestStatus.PENDING,
+                RequestStatus.DOWNLOADING,
+            ),
+            arr_id=dup.library_item.arr_id,
+            size_gb=resolved_size,
+            first_episode_notified=True,
+            season_mode=approval.season_mode,
+            season_number=approval.season_number,
+        )
         if approval.request_id is not None:
             await db.update_request_status(
                 approval.request_id,
                 RequestStatus.COMPLETED,
                 arr_id=dup.library_item.arr_id,
+                size_gb=resolved_size,
+                first_episode_notified=True,
             )
         return (
             True,
@@ -78,6 +106,15 @@ async def _execute_tv_season_request(
             approval.media_type,
             dup.library_item.arr_id,
             approval.requester_id,
+        )
+        await db.propagate_item_update(
+            media_type=approval.media_type,
+            external_id=approval.external_id,
+            status=RequestStatus.DOWNLOADING,
+            from_statuses=(RequestStatus.APPROVED, RequestStatus.PENDING),
+            arr_id=dup.library_item.arr_id,
+            season_mode=approval.season_mode,
+            season_number=approval.season_number,
         )
         if approval.request_id is not None:
             await db.update_request_status(
@@ -146,11 +183,36 @@ async def _execute_request_approval(
             )
 
         if dup.library_item.has_file:
+            await arr.tag_requester(
+                approval.media_type,
+                dup.library_item.arr_id,
+                approval.requester_id,
+            )
+            resolved_size = (
+                dup.library_item.size_on_disk_gb
+                if dup.library_item.size_on_disk_gb > 0
+                else None
+            )
+            await db.propagate_item_update(
+                media_type=approval.media_type,
+                external_id=approval.external_id,
+                status=RequestStatus.COMPLETED,
+                from_statuses=(
+                    RequestStatus.APPROVED,
+                    RequestStatus.PENDING,
+                    RequestStatus.DOWNLOADING,
+                ),
+                arr_id=dup.library_item.arr_id,
+                size_gb=resolved_size,
+                season_mode=approval.season_mode,
+                season_number=approval.season_number,
+            )
             if approval.request_id is not None:
                 await db.update_request_status(
                     approval.request_id,
                     RequestStatus.COMPLETED,
                     arr_id=dup.library_item.arr_id,
+                    size_gb=resolved_size,
                 )
             return (
                 True,
@@ -187,6 +249,15 @@ async def _execute_request_approval(
             dup.library_item.arr_id,
             approval.requester_id,
         )
+        await db.propagate_item_update(
+            media_type=approval.media_type,
+            external_id=approval.external_id,
+            status=RequestStatus.DOWNLOADING,
+            from_statuses=(RequestStatus.APPROVED, RequestStatus.PENDING),
+            arr_id=dup.library_item.arr_id,
+            season_mode=approval.season_mode,
+            season_number=approval.season_number,
+        )
         if approval.request_id is not None:
             await db.update_request_status(
                 approval.request_id,
@@ -205,6 +276,15 @@ async def _execute_request_approval(
                 dup.queue_item.arr_id,
                 approval.requester_id,
             )
+        await db.propagate_item_update(
+            media_type=approval.media_type,
+            external_id=approval.external_id,
+            status=RequestStatus.DOWNLOADING,
+            from_statuses=(RequestStatus.APPROVED, RequestStatus.PENDING),
+            arr_id=dup.queue_item.arr_id,
+            season_mode=approval.season_mode,
+            season_number=approval.season_number,
+        )
         if approval.request_id is not None:
             await db.update_request_status(
                 approval.request_id,

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from pyarr.exceptions import PyarrConnectionError, PyarrRecordNotFound
 
 from arrbot.arr_service import (
     ArrService,
     ArrServiceError,
-    DuplicateMediaError,
     parse_arr_url,
 )
 from arrbot.config import parse_config
@@ -167,11 +168,15 @@ async def test_find_in_library_handles_not_found_and_found() -> None:
     sonarr.series.get.assert_awaited_once_with(item_id=371980, tvdb=True)
 
 
-async def test_add_media_detects_duplicates_in_library_and_queue() -> None:
+async def test_add_media_attaches_and_tags_existing_library_and_queue_items() -> None:
     radarr = _make_mock_radarr()
     sonarr = _make_mock_sonarr()
+    radarr.tag.get.return_value = []
+    radarr.tag.create.return_value = {"id": 9, "label": "201"}
+    sonarr.tag.get.return_value = []
+    sonarr.tag.create.return_value = {"id": 8, "label": "202"}
 
-    # Case 1: movie already in Radarr library
+    # Case 1: completed movie already in Radarr library -> tags requester without re-adding or searching
     radarr.movie.get.return_value = [
         {
             "id": 3,
@@ -180,16 +185,46 @@ async def test_add_media_detects_duplicates_in_library_and_queue() -> None:
             "year": 2010,
             "hasFile": True,
             "monitored": True,
+            "tags": [],
         }
     ]
+    radarr.movie.update = AsyncMock(return_value={})
+    sonarr.series.update = AsyncMock(return_value={})
     service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
 
-    with pytest.raises(DuplicateMediaError, match="already in the library"):
-        await service.add_media("movie", {"tmdbId": 27205, "title": "Inception"})
+    attached_movie = await service.add_media(
+        "movie", {"tmdbId": 27205, "title": "Inception"}, requester_id=201
+    )
+    assert attached_movie.arr_id == 3
+    assert attached_movie.has_file is True
     radarr.movie.add.assert_not_awaited()
+    radarr.command.execute.assert_not_awaited()
+    radarr.movie.update.assert_awaited_once()
 
-    # Case 2: series not in library, but already in Sonarr active queue
-    sonarr.series.get.return_value = []
+    # Case 2: movie in library without file -> tags requester and triggers search
+    radarr.movie.get.return_value = [
+        {
+            "id": 4,
+            "tmdbId": 438631,
+            "title": "Dune",
+            "year": 2021,
+            "hasFile": False,
+            "monitored": True,
+            "tags": [],
+        }
+    ]
+    radarr.movie.update.reset_mock()
+    attached_unfiled = await service.add_media(
+        "movie", {"tmdbId": 438631, "title": "Dune"}, requester_id=201
+    )
+    assert attached_unfiled.arr_id == 4
+    radarr.movie.update.assert_awaited_once()
+    radarr.command.execute.assert_awaited_once_with("MoviesSearch", movieIds=[4])
+
+    # Case 3: series not in library, but already in Sonarr active queue -> tags requester and returns item
+    sonarr.series.get.side_effect = lambda item_id=None, tvdb=False: (
+        [] if tvdb else {"id": 12, "tvdbId": 371980, "title": "Severance", "tags": []}
+    )
     sonarr.queue.get.return_value = {
         "totalRecords": 1,
         "records": [
@@ -204,9 +239,48 @@ async def test_add_media_detects_duplicates_in_library_and_queue() -> None:
         ],
     }
 
-    with pytest.raises(DuplicateMediaError, match="already in the download queue"):
-        await service.add_media("tv", {"tvdbId": 371980, "title": "Severance"})
+    attached_queue = await service.add_media(
+        "tv", {"tvdbId": 371980, "title": "Severance"}, requester_id=202
+    )
+    assert attached_queue.arr_id == 12
     sonarr.series.add.assert_not_awaited()
+    sonarr.series.update.assert_awaited_once()
+
+    # Case 4: TV series already in Sonarr library with completed Season 1 -> tags without re-monitoring
+    sonarr.queue.get.return_value = {"totalRecords": 0, "records": []}
+    sonarr.series.update.reset_mock()
+    completed_show_raw = {
+        "id": 12,
+        "tvdbId": 371980,
+        "title": "Severance",
+        "seasons": [
+            {
+                "seasonNumber": 1,
+                "monitored": True,
+                "statistics": {
+                    "episodeCount": 9,
+                    "episodeFileCount": 9,
+                    "totalEpisodeCount": 9,
+                    "sizeOnDisk": 10 * 1024**3,
+                },
+            }
+        ],
+        "tags": [],
+    }
+    sonarr.series.get.side_effect = lambda item_id=None, tvdb=False: (
+        [completed_show_raw] if tvdb else completed_show_raw
+    )
+    from arrbot.arr_service import SeasonSelection
+
+    attached_tv = await service.add_media(
+        "tv",
+        {"tvdbId": 371980, "title": "Severance"},
+        season=SeasonSelection(season_number=1),
+        requester_id=203,
+    )
+    assert attached_tv.arr_id == 12
+    sonarr.series.update.assert_awaited_once()
+    sonarr.command.execute.assert_not_awaited()
 
 
 async def test_add_media_submits_movie_and_series_with_config() -> None:

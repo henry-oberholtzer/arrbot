@@ -186,6 +186,65 @@ class DownloadPoller:
     ) -> tuple[str | None, str | None]:
         return await resolve_media_metadata(self.arr, group, primary_req)
 
+    async def _propagate_first_episode(
+        self,
+        req: MediaRequest,
+        *,
+        in_queue: bool,
+        resolved_arr_id: int | None,
+        target_season: int,
+    ) -> list[MediaRequest]:
+        """Mark first-episode notification across all matching unnotified rows."""
+        future_season = target_season if req.season_mode == "future" else None
+        if in_queue:
+            return await self.db.propagate_item_update(
+                media_type=req.media_type,
+                external_id=req.external_id,
+                status=RequestStatus.DOWNLOADING,
+                from_statuses=ACTIVE_POLL_STATUSES,
+                arr_id=resolved_arr_id,
+                first_episode_notified=True,
+                tracked_season_number=future_season,
+                season_mode=req.season_mode,
+                season_number=req.season_number,
+                target_future_season=future_season,
+                only_unnotified_first_episode=True,
+                fallback_request_id=req.id,
+            )
+
+        approved_rows = await self.db.propagate_item_update(
+            media_type=req.media_type,
+            external_id=req.external_id,
+            status=RequestStatus.DOWNLOADING,
+            from_statuses=(RequestStatus.APPROVED,),
+            arr_id=resolved_arr_id,
+            first_episode_notified=True,
+            tracked_season_number=future_season,
+            season_mode=req.season_mode,
+            season_number=req.season_number,
+            target_future_season=future_season,
+            only_unnotified_first_episode=True,
+            fallback_request_id=req.id,
+        )
+        other_rows = await self.db.propagate_item_update(
+            media_type=req.media_type,
+            external_id=req.external_id,
+            status=None,
+            from_statuses=(RequestStatus.PENDING, RequestStatus.DOWNLOADING),
+            arr_id=resolved_arr_id,
+            first_episode_notified=True,
+            tracked_season_number=future_season,
+            season_mode=req.season_mode,
+            season_number=req.season_number,
+            target_future_season=future_season,
+            only_unnotified_first_episode=True,
+            fallback_request_id=req.id,
+        )
+        return sorted(
+            [*approved_rows, *other_rows],
+            key=lambda item: (item.created_at, item.id),
+        )
+
     async def _process_season_request(
         self,
         req: MediaRequest,
@@ -193,6 +252,7 @@ class DownloadPoller:
         snapshot: ServiceSnapshot,
         lib_item: LibraryItem | None,
         resolved_arr_id: int | None,
+        processed_ids: set[int],
         completed_groups: dict[GroupKey, list[NotificationEntry]],
         first_ep_groups: dict[GroupKey, list[NotificationEntry]],
     ) -> int:
@@ -230,28 +290,33 @@ class DownloadPoller:
             req.season_mode,
             req.season_number if req.season_mode == "season" else target_season,
         )
+        future_season = target_season if req.season_mode == "future" else None
 
         if season_info is not None and season_info.is_completed and not in_queue:
             updated_size = (
-                season_info.size_on_disk_gb
-                if season_info.size_on_disk_gb > 0 and req.size_gb == 0
-                else None
+                season_info.size_on_disk_gb if season_info.size_on_disk_gb > 0 else None
             )
-            updated_req = await self.db.update_request_status(
-                req.id,
-                RequestStatus.COMPLETED,
+            updated_reqs = await self.db.propagate_item_update(
+                media_type=req.media_type,
+                external_id=req.external_id,
+                status=RequestStatus.COMPLETED,
+                from_statuses=ACTIVE_POLL_STATUSES,
                 arr_id=resolved_arr_id,
                 size_gb=updated_size,
                 first_episode_notified=True,
-                tracked_season_number=(
-                    target_season if req.season_mode == "future" else None
-                ),
+                tracked_season_number=future_season,
+                season_mode=req.season_mode,
+                season_number=req.season_number,
+                target_future_season=future_season,
+                fallback_request_id=req.id,
             )
-            self._notified_request_ids.add(req.id)
-            completed_groups.setdefault(group_key, []).append(
-                (updated_req or req, lib_item, season_label)
-            )
-            return 1
+            for u_req in updated_reqs:
+                self._notified_request_ids.add(u_req.id)
+                processed_ids.add(u_req.id)
+                completed_groups.setdefault(group_key, []).append(
+                    (u_req, lib_item, season_label)
+                )
+            return len(updated_reqs)
 
         has_first_ep = (
             season_info is not None and season_info.has_any_file
@@ -262,40 +327,42 @@ class DownloadPoller:
             history_items=snapshot.history_items,
         )
         if has_first_ep and not req.first_episode_notified:
-            next_status = (
-                RequestStatus.DOWNLOADING
-                if (in_queue or req.status == RequestStatus.APPROVED)
-                else req.status
+            updated_reqs = await self._propagate_first_episode(
+                req,
+                in_queue=in_queue,
+                resolved_arr_id=resolved_arr_id,
+                target_season=target_season,
             )
-            updated_req = await self.db.update_request_status(
-                req.id,
-                next_status,
-                arr_id=resolved_arr_id,
-                first_episode_notified=True,
-                tracked_season_number=(
-                    target_season if req.season_mode == "future" else None
-                ),
-            )
-            first_ep_groups.setdefault(group_key, []).append(
-                (updated_req or req, lib_item, season_label)
-            )
+            for u_req in updated_reqs:
+                processed_ids.add(u_req.id)
+                first_ep_groups.setdefault(group_key, []).append(
+                    (u_req, lib_item, season_label)
+                )
             return 0
 
-        if in_queue and (
-            req.status != RequestStatus.DOWNLOADING
-            or (
-                req.season_mode == "future"
-                and req.tracked_season_number != target_season
-            )
-        ):
-            await self.db.update_request_status(
-                req.id,
-                RequestStatus.DOWNLOADING,
-                arr_id=resolved_arr_id,
-                tracked_season_number=(
-                    target_season if req.season_mode == "future" else None
+        if in_queue:
+            updated_reqs = await self.db.propagate_item_update(
+                media_type=req.media_type,
+                external_id=req.external_id,
+                status=RequestStatus.DOWNLOADING,
+                from_statuses=(
+                    (RequestStatus.APPROVED, RequestStatus.PENDING)
+                    if req.status == RequestStatus.DOWNLOADING
+                    and (
+                        req.season_mode != "future"
+                        or req.tracked_season_number == target_season
+                    )
+                    else ACTIVE_POLL_STATUSES
                 ),
+                arr_id=resolved_arr_id,
+                tracked_season_number=future_season,
+                season_mode=req.season_mode,
+                season_number=req.season_number,
+                target_future_season=future_season,
+                fallback_request_id=req.id,
             )
+            for u_req in updated_reqs:
+                processed_ids.add(u_req.id)
         return 0
 
     async def _process_standard_request(
@@ -305,16 +372,26 @@ class DownloadPoller:
         snapshot: ServiceSnapshot,
         lib_item: LibraryItem | None,
         resolved_arr_id: int | None,
+        processed_ids: set[int],
         completed_groups: dict[GroupKey, list[NotificationEntry]],
     ) -> int:
         """Evaluate a movie or legacy (unscoped) TV request; returns 1 if completed else 0."""
         if self._is_in_queue(req, snapshot.queue_items):
-            if req.status != RequestStatus.DOWNLOADING:
-                await self.db.update_request_status(
-                    req.id,
-                    RequestStatus.DOWNLOADING,
-                    arr_id=resolved_arr_id,
-                )
+            updated_reqs = await self.db.propagate_item_update(
+                media_type=req.media_type,
+                external_id=req.external_id,
+                status=RequestStatus.DOWNLOADING,
+                from_statuses=(
+                    (RequestStatus.APPROVED, RequestStatus.PENDING)
+                    if req.status == RequestStatus.DOWNLOADING
+                    else ACTIVE_POLL_STATUSES
+                ),
+                arr_id=resolved_arr_id,
+                season_mode=None,
+                fallback_request_id=req.id,
+            )
+            for u_req in updated_reqs:
+                processed_ids.add(u_req.id)
             return 0
 
         is_imported = (
@@ -326,28 +403,31 @@ class DownloadPoller:
 
         updated_size = (
             lib_item.size_on_disk_gb
-            if lib_item is not None
-            and lib_item.size_on_disk_gb > 0
-            and req.size_gb == 0
+            if lib_item is not None and lib_item.size_on_disk_gb > 0
             else None
         )
-        updated_req = await self.db.update_request_status(
-            req.id,
-            RequestStatus.COMPLETED,
+        updated_reqs = await self.db.propagate_item_update(
+            media_type=req.media_type,
+            external_id=req.external_id,
+            status=RequestStatus.COMPLETED,
+            from_statuses=ACTIVE_POLL_STATUSES,
             arr_id=resolved_arr_id,
             size_gb=updated_size,
+            season_mode=None,
+            fallback_request_id=req.id,
         )
-        self._notified_request_ids.add(req.id)
-
         legacy_group_key: GroupKey = (
             (req.media_type, req.external_id, None, None)
             if req.external_id > 0
             else (req.media_type, f"arr:{resolved_arr_id or req.id}", None, None)
         )
-        completed_groups.setdefault(legacy_group_key, []).append(
-            (updated_req or req, lib_item, None)
-        )
-        return 1
+        for u_req in updated_reqs:
+            self._notified_request_ids.add(u_req.id)
+            processed_ids.add(u_req.id)
+            completed_groups.setdefault(legacy_group_key, []).append(
+                (u_req, lib_item, None)
+            )
+        return len(updated_reqs)
 
     async def poll_once(self) -> int:
         """Inspect active requests against Radarr/Sonarr and notify on completion.
@@ -357,7 +437,7 @@ class DownloadPoller:
         active_requests: list[MediaRequest] = []
         for status in ACTIVE_POLL_STATUSES:
             active_requests.extend(
-                await self.db.list_requests(status=status, limit=200)
+                await self.db.list_requests(status=status, limit=None)
             )
 
         if not active_requests:
@@ -368,6 +448,7 @@ class DownloadPoller:
             by_type.setdefault(req.media_type, []).append(req)
 
         completed_count = 0
+        processed_ids: set[int] = set()
         for media_type, requests in by_type.items():
             snapshot = await self._fetch_service_snapshot(media_type)
             if snapshot is None:
@@ -377,7 +458,7 @@ class DownloadPoller:
             first_ep_groups: dict[GroupKey, list[NotificationEntry]] = {}
 
             for req in requests:
-                if req.id in self._notified_request_ids:
+                if req.id in self._notified_request_ids or req.id in processed_ids:
                     continue
 
                 lib_item = (
@@ -393,6 +474,7 @@ class DownloadPoller:
                         snapshot=snapshot,
                         lib_item=lib_item,
                         resolved_arr_id=resolved_arr_id,
+                        processed_ids=processed_ids,
                         completed_groups=completed_groups,
                         first_ep_groups=first_ep_groups,
                     )
@@ -402,6 +484,7 @@ class DownloadPoller:
                         snapshot=snapshot,
                         lib_item=lib_item,
                         resolved_arr_id=resolved_arr_id,
+                        processed_ids=processed_ids,
                         completed_groups=completed_groups,
                     )
 

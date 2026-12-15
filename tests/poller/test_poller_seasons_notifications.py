@@ -511,3 +511,96 @@ async def test_poll_once_future_seasons_ignores_old_seasons_and_completes_when_a
         done = await db.get_request(req.id)
         assert done is not None
         assert done.status == RequestStatus.COMPLETED
+
+
+async def test_poll_once_propagates_tv_season_milestones_across_users(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    async with Database(cfg.database.path) as db:
+        r_alice = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            size_gb=0.0,
+            status=RequestStatus.PENDING,
+            season_mode="season",
+            season_number=2,
+        )
+        r_bob = await db.create_request(
+            user_id=202,
+            username="bob",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            size_gb=0.0,
+            status=RequestStatus.APPROVED,
+            season_mode="season",
+            season_number=2,
+        )
+
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="tv",
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        size_on_disk_gb=20.0,
+                        monitored=True,
+                        has_file=True,
+                        seasons=(
+                            SeasonInfo(1, True, 9, 9, 9, 18.0),
+                            SeasonInfo(2, True, 1, 1, 10, 2.0),
+                        ),
+                    )
+                ]
+            ),
+            get_history=AsyncMock(return_value=[]),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        # First episode imported (queue empty): APPROVED->DOWNLOADING, PENDING stays PENDING, both notified
+        assert await poller.poll_once() == 0
+        channel.send.assert_awaited_once()
+        first_msg = channel.send.await_args.args[0]
+        assert "<@201>" in first_msg and "<@202>" in first_msg
+        assert (await db.get_request(r_alice.id)).first_episode_notified is True  # type: ignore[union-attr]
+        bob_mid = await db.get_request(r_bob.id)
+        assert bob_mid is not None
+        assert bob_mid.first_episode_notified is True
+        assert bob_mid.status == RequestStatus.DOWNLOADING
+
+        # Season 2 completes -> both transition to COMPLETED with size_gb=20.0
+        arr.list_library.return_value = [
+            LibraryItem(
+                media_type="tv",
+                arr_id=15,
+                external_id=371980,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=38.0,
+                monitored=True,
+                has_file=True,
+                seasons=(
+                    SeasonInfo(1, True, 9, 9, 9, 18.0),
+                    SeasonInfo(2, True, 10, 10, 10, 20.0),
+                ),
+            )
+        ]
+        assert await poller.poll_once() == 2
+        assert channel.send.await_count == 2
+        for req_id in (r_alice.id, r_bob.id):
+            row = await db.get_request(req_id)
+            assert row is not None
+            assert row.status == RequestStatus.COMPLETED
+            assert row.size_gb == pytest.approx(20.0)

@@ -1,4 +1,4 @@
-"""Status, personal/admin request summaries, and help command handlers for ArrBot."""
+"""Personal/admin request summaries and help command handlers for ArrBot."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ _UNOWNED_HIDDEN_STATUSES = (
 
 
 class StatusCommandsMixin(ArrBotBase):
-    """Slash command handlers for ``/status``, ``/me``, ``/users``, and ``/help``."""
+    """Slash command handlers for ``/library``, ``/users``, and ``/help``."""
 
     def _format_quota_footer(
         self,
@@ -80,87 +80,10 @@ class StatusCommandsMixin(ArrBotBase):
             )
         return lines
 
-    async def handle_status_command(self, interaction: discord.Interaction) -> None:
-        """Display incomplete downloads, completed media, and caller request/quota status."""
-        if not interaction.response.is_done():
-            await interaction.response.defer(ephemeral=True)
-
-        overview = await self.arr.get_status_overview()
-        user_requests = await self.db.list_requests(
-            user_id=interaction.user.id, limit=10
-        )
-        usage = await self.quotas.get_user_usage(interaction.user.id)
-
-        embed = discord.Embed(
-            title="Media Status Overview", color=discord.Color.blurple()
-        )
-
-        if overview.incomplete:
-            queue_lines = [
-                f"• [{q.media_type.upper()}] **{q.title}** — {q.status} ({q.progress_percent:.0f}%)"
-                for q in overview.incomplete[:10]
-            ]
-            embed.add_field(
-                name=f"Incomplete / Downloading ({len(overview.incomplete)})",
-                value="\n".join(queue_lines),
-                inline=False,
-            )
-        else:
-            embed.add_field(
-                name="Incomplete / Downloading (0)",
-                value="No active downloads in queue.",
-                inline=False,
-            )
-
-        if overview.completed:
-            completed_lines = [
-                f"• [{c.media_type.upper()}] **{c.title}**"
-                for c in overview.completed[:10]
-            ]
-            embed.add_field(
-                name=f"Completed Library Items ({len(overview.completed)})",
-                value="\n".join(completed_lines),
-                inline=False,
-            )
-        else:
-            embed.add_field(
-                name="Completed Library Items (0)",
-                value="No completed items found.",
-                inline=False,
-            )
-
-        if user_requests:
-            req_lines = [
-                f"• #{r.id} [{r.media_type.upper()}] **{self._format_title_with_season(r.title, season_mode=r.season_mode, season_number=r.season_number)}** — `{r.status.value}`"
-                for r in user_requests[:10]
-            ]
-            embed.add_field(
-                name="Your Recent Requests",
-                value="\n".join(req_lines),
-                inline=False,
-            )
-        else:
-            embed.add_field(
-                name="Your Recent Requests",
-                value="You have no tracked requests yet.",
-                inline=False,
-            )
-
-        embed.set_footer(
-            text="Your "
-            + self._format_quota_footer(
-                request_count=usage.request_count,
-                total_gb=usage.total_gb,
-                window_days=self.config.quotas.effective_window_days,
-            )
-        )
-
-        await _send_interaction_message(interaction, embed=embed, ephemeral=True)
-
-    async def handle_my_requests_command(
+    async def handle_library_command(
         self, interaction: discord.Interaction, *, status: str | None = None
     ) -> None:
-        """Show the calling user's requests, statuses, and rolling-window quota."""
+        """Show the calling user's library requests, statuses, and rolling-window quota."""
         normalized_status: str | None = None
         if status is not None:
             try:
@@ -191,9 +114,7 @@ class StatusCommandsMixin(ArrBotBase):
             total_gb=summary.usage.total_gb,
             window_days=self.config.quotas.effective_window_days,
         )
-        for embed in _build_requests_embeds(
-            lines, total_count=len(summary.requests), footer_text=footer_text
-        ):
+        for embed in _build_requests_embeds(lines, footer_text=footer_text):
             await _send_interaction_message(interaction, embed=embed, ephemeral=True)
 
     async def handle_admin_user_requests_command(
@@ -237,9 +158,7 @@ class StatusCommandsMixin(ArrBotBase):
             )
             for embed in _build_requests_embeds(
                 lines,
-                total_count=len(summary.requests),
                 title=f"Request Summary for {target_user}",
-                field_label="Tracked Requests",
                 empty_value=None,
                 color=discord.Color.teal(),
                 leading_field=(usage_label, usage_value),
@@ -276,14 +195,14 @@ class StatusCommandsMixin(ArrBotBase):
             "- `/request tv <name>` — Search Sonarr and request a TV series",
         ]
 
-        delete_note = (
+        remove_note = (
             " *(downloaded media requires admin approval)*"
             if self.config.approvals.require_for_deletions and not caller_is_admin
             else ""
         )
-        delete_lines = [
-            f"- `/delete movie <name>` — Delete one of your requested movies or cancel a pending request{delete_note}",
-            f"- `/delete tv <name>` — Delete one of your requested TV shows/seasons or cancel a pending request{delete_note}",
+        remove_lines = [
+            f"- `/remove movie <name>` — Remove your request for a movie or cancel a pending request{remove_note}",
+            f"- `/remove tv <name>` — Remove your request for a TV show/season or cancel a pending request{remove_note}",
         ]
 
         report_lines = [
@@ -292,14 +211,13 @@ class StatusCommandsMixin(ArrBotBase):
         ]
 
         info_lines = [
-            "- `/status` — View active downloads, completed media, and your quota",
-            "- `/me [status]` — View your tracked requests and remaining quota",
+            "- `/library [status]` — View your tracked requests and remaining quota",
             "- `/help` — Show this help message",
         ]
 
         sections: list[tuple[str, list[str]]] = [
             ("Requests", request_lines),
-            ("Library Management", delete_lines),
+            ("Library Management", remove_lines),
             ("Reports", report_lines),
             ("Status & Info", info_lines),
         ]
@@ -312,7 +230,8 @@ class StatusCommandsMixin(ArrBotBase):
                         "- `/users [user] [all_time]` — View per-user request counts and GB totals",
                         "- `/sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
                         "- `/sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
-                        "- `/delete movie|tv <name>` — Can also delete or cancel other users' requests and unclaimed library items",
+                        "- `/delete movie <name>` — Completely delete a movie from Radarr regardless of active requests",
+                        "- `/delete tv <name>` — Delete a TV series or season from Sonarr regardless of active requests",
                         "- `/resolve <report_id> [note]` — Resolve an open media issue report",
                     ],
                 )

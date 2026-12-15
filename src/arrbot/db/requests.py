@@ -385,6 +385,119 @@ class RequestsMixin(DatabaseBase):
             return None
         return await self.get_request(request_id)
 
+    async def propagate_item_update(
+        self,
+        *,
+        media_type: str,
+        external_id: int,
+        status: RequestStatus | str | None = None,
+        from_statuses: Sequence[RequestStatus],
+        arr_id: int | None = None,
+        size_gb: float | None = None,
+        updated_at: datetime | None = None,
+        first_episode_notified: bool | None = None,
+        tracked_season_number: int | None = None,
+        season_mode: str | None = None,
+        season_number: int | None = None,
+        target_future_season: int | None = None,
+        only_unnotified_first_episode: bool = False,
+        fallback_request_id: int | None = None,
+    ) -> list[MediaRequest]:
+        """Propagate status and tracking metadata across all matching item requests."""
+        if size_gb is not None and size_gb < 0:
+            raise ValueError("size_gb cannot be negative.")
+        if not from_statuses:
+            raise ValueError("from_statuses cannot be empty.")
+
+        conn = self._require_conn()
+        normalized_type = _validate_media_type(media_type)
+        resolved_mode, resolved_season = _validate_season_fields(
+            season_mode, season_number
+        )
+        resolved_status = RequestStatus(status) if status is not None else None
+        timestamp = _format_dt(_utc_now(updated_at))
+
+        placeholders = ", ".join("?" for _ in from_statuses)
+        where_clauses: list[str] = [f"status IN ({placeholders})"]
+        where_params: list[Any] = [RequestStatus(s).value for s in from_statuses]
+
+        if external_id > 0:
+            where_clauses.append("media_type = ?")
+            where_clauses.append("external_id = ?")
+            where_params.extend([normalized_type, external_id])
+            if resolved_mode == "future":
+                where_clauses.append("season_mode = ?")
+                where_params.append("future")
+                if target_future_season is not None:
+                    where_clauses.append(
+                        "(baseline_season_number IS NULL OR baseline_season_number < ?)"
+                    )
+                    where_params.append(target_future_season)
+            elif resolved_mode == "season":
+                where_clauses.append("season_mode = ?")
+                where_clauses.append("season_number = ?")
+                where_params.extend(["season", resolved_season])
+            else:
+                where_clauses.append("season_mode IS NULL")
+        elif fallback_request_id is not None:
+            where_clauses.append("id = ?")
+            where_params.append(fallback_request_id)
+        else:
+            return []
+
+        if only_unnotified_first_episode:
+            where_clauses.append("first_episode_notified = 0")
+
+        where_sql = " AND ".join(where_clauses)
+        async with conn.execute(
+            f"SELECT id FROM media_requests WHERE {where_sql} ORDER BY created_at ASC, id ASC",
+            where_params,
+        ) as cursor:
+            target_ids = [int(row["id"]) for row in await cursor.fetchall()]
+
+        if not target_ids:
+            return []
+
+        updates = ["updated_at = ?"]
+        set_params: list[Any] = [timestamp]
+        if resolved_status is not None:
+            updates.append("status = ?")
+            set_params.append(resolved_status.value)
+            if resolved_status in (
+                RequestStatus.DELETED,
+                RequestStatus.PENDING_DELETION,
+            ):
+                updates.append("deleted_at = COALESCE(deleted_at, ?)")
+                set_params.append(timestamp)
+            elif resolved_status in ACTIVE_REQUEST_STATUSES:
+                updates.append("deleted_at = NULL")
+        if arr_id is not None:
+            updates.append("arr_id = ?")
+            set_params.append(arr_id)
+        if size_gb is not None and size_gb > 0:
+            updates.append("size_gb = CASE WHEN size_gb = 0 THEN ? ELSE size_gb END")
+            set_params.append(float(size_gb))
+        if first_episode_notified is not None:
+            updates.append("first_episode_notified = ?")
+            set_params.append(1 if first_episode_notified else 0)
+        if tracked_season_number is not None:
+            updates.append("tracked_season_number = ?")
+            set_params.append(tracked_season_number)
+
+        id_placeholders = ", ".join("?" for _ in target_ids)
+        await conn.execute(
+            f"UPDATE media_requests SET {', '.join(updates)} WHERE id IN ({id_placeholders})",
+            [*set_params, *target_ids],
+        )
+        await conn.commit()
+
+        async with conn.execute(
+            f"SELECT * FROM media_requests WHERE id IN ({id_placeholders}) ORDER BY created_at ASC, id ASC",
+            target_ids,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [_row_to_request(row) for row in rows]
+
     async def transfer_request_ownership(
         self,
         request_id: int,

@@ -1,4 +1,4 @@
-"""Unified media deletion and pending-request cancellation handlers for ArrBot."""
+"""Unified request removal (/remove) and admin library deletion (/delete) handlers."""
 
 from __future__ import annotations
 
@@ -33,12 +33,13 @@ from arrbot.views import (
     DeleteConfirmView,
     DeleteSeasonOption,
     DeleteTarget,
+    RemoveConfirmView,
     build_media_preview_embed,
 )
 
 
 class DeleteCommandsMixin(ArrBotBase):
-    """Slash command handlers for ``/delete movie`` and ``/delete tv``."""
+    """Slash command handlers for ``/remove movie|tv`` and admin ``/delete movie|tv``."""
 
     @staticmethod
     def _pending_status_label(
@@ -82,7 +83,7 @@ class DeleteCommandsMixin(ArrBotBase):
         *,
         lib_item: LibraryItem | None,
         requests: Sequence[MediaRequest],
-        caller_is_admin: bool,
+        include_all_library_seasons: bool,
     ) -> tuple[DeleteSeasonOption, ...]:
         """Build ordered season options for a TV DeleteTarget."""
         season_reqs: dict[int, list[MediaRequest]] = {}
@@ -106,7 +107,9 @@ class DeleteCommandsMixin(ArrBotBase):
         has_completed_unscoped = any(
             r.status == RequestStatus.COMPLETED for r in unscoped_reqs
         )
-        if lib_item is not None and (caller_is_admin or has_completed_unscoped):
+        if lib_item is not None and (
+            include_all_library_seasons or has_completed_unscoped
+        ):
             for s_info in lib_item.deletable_seasons:
                 season_reqs.setdefault(s_info.season_number, [])
 
@@ -162,7 +165,7 @@ class DeleteCommandsMixin(ArrBotBase):
         media_type: str,
         lib_item: LibraryItem | None,
         requests: Sequence[MediaRequest],
-        caller_is_admin: bool,
+        include_all_library_seasons: bool,
     ) -> DeleteTarget:
         """Combine library metadata and DB requests into a single DeleteTarget."""
         primary = requests[0] if requests else None
@@ -188,7 +191,7 @@ class DeleteCommandsMixin(ArrBotBase):
             season_options = self._build_tv_season_options(
                 lib_item=lib_item,
                 requests=requests,
-                caller_is_admin=caller_is_admin,
+                include_all_library_seasons=include_all_library_seasons,
             )
             if season_options:
                 is_pending = all(opt.is_pending for opt in season_options)
@@ -250,15 +253,15 @@ class DeleteCommandsMixin(ArrBotBase):
             requests=tuple(requests),
         )
 
-    async def _find_delete_targets(
+    async def _find_targets(
         self,
         *,
         media_type: str,
         query: str,
         user_id: int,
-        caller_is_admin: bool,
+        include_all_library: bool,
     ) -> list[DeleteTarget]:
-        """Discover eligible completed and pending delete targets for a user or admin."""
+        """Discover eligible targets from the caller's requests or the full library."""
         lowered = query.lower()
         library = await self.arr.list_library(media_type)
         lib_by_ext: dict[int, LibraryItem] = {
@@ -266,13 +269,13 @@ class DeleteCommandsMixin(ArrBotBase):
         }
         lib_by_arr: dict[int, LibraryItem] = {item.arr_id: item for item in library}
 
-        all_user_reqs = await self.db.list_requests(
-            user_id=None if caller_is_admin else user_id,
+        scoped_user_reqs = await self.db.list_requests(
+            user_id=None if include_all_library else user_id,
             media_type=media_type,
             limit=None,
         )
         active_reqs = [
-            req for req in all_user_reqs if req.status in ACTIVE_REQUEST_STATUSES
+            req for req in scoped_user_reqs if req.status in ACTIVE_REQUEST_STATUSES
         ]
 
         reqs_by_key: dict[tuple[str, int], list[MediaRequest]] = {}
@@ -285,9 +288,7 @@ class DeleteCommandsMixin(ArrBotBase):
             reqs_by_key.setdefault(key, []).append(req)
 
         targets: list[DeleteTarget] = []
-        seen_keys: set[tuple[str, int]] = set()
-
-        if caller_is_admin:
+        if include_all_library:
             for item in library:
                 if lowered not in item.title.lower():
                     continue
@@ -296,19 +297,17 @@ class DeleteCommandsMixin(ArrBotBase):
                     if item.external_id > 0
                     else ("arr", item.arr_id)
                 )
-                seen_keys.add(key)
                 targets.append(
                     self._build_delete_target(
                         media_type=media_type,
                         lib_item=item,
                         requests=reqs_by_key.get(key, ()),
-                        caller_is_admin=True,
+                        include_all_library_seasons=True,
                     )
                 )
+            return targets
 
         for key, reqs in reqs_by_key.items():
-            if key in seen_keys:
-                continue
             lib_item = (
                 lib_by_ext.get(reqs[0].external_id)
                 if reqs[0].external_id > 0
@@ -323,22 +322,82 @@ class DeleteCommandsMixin(ArrBotBase):
                 lowered in r.title.lower() for r in reqs
             ):
                 continue
-            seen_keys.add(key)
             targets.append(
                 self._build_delete_target(
                     media_type=media_type,
                     lib_item=lib_item,
                     requests=reqs,
-                    caller_is_admin=caller_is_admin,
+                    include_all_library_seasons=False,
                 )
             )
 
         return targets
 
+    async def handle_remove_command(
+        self, interaction: discord.Interaction, *, media_type: str, name: str
+    ) -> None:
+        """Search the caller's active requests and show a removal confirmation preview."""
+        query = name.strip()
+        if not query:
+            await _send_interaction_message(
+                interaction,
+                "Please provide a non-empty title to remove.",
+                ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True)
+
+        matches = await self._find_targets(
+            media_type=media_type,
+            query=query,
+            user_id=interaction.user.id,
+            include_all_library=False,
+        )
+        if not matches:
+            await _send_interaction_message(
+                interaction,
+                f"No active or pending {media_type} in your requests matches **{query}**.",
+                ephemeral=True,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        view = RemoveConfirmView(
+            requester_id=interaction.user.id,
+            items=matches,
+            on_submit=lambda inter, chosen, season: self._on_remove_confirmed(
+                inter, chosen, season=season
+            ),
+            placeholder=f"Other {'movie' if media_type == 'movie' else 'TV series'} options...",
+        )
+        embed = build_media_preview_embed(
+            view.selected_item, season=view.selected_season
+        )
+        sent = await _send_interaction_message(
+            interaction,
+            f"Matches for **{query}** — review the selection or pick another option, then click **Remove**:",
+            embed=embed,
+            view=view,
+            ephemeral=True,
+        )
+        if inspect.iscoroutinefunction(getattr(sent, "delete", None)):
+            view.message = sent
+
     async def handle_delete_command(
         self, interaction: discord.Interaction, *, media_type: str, name: str
     ) -> None:
-        """Search user requests (or full library for admins) and show delete preview."""
+        """Admin-only search of the *arr library and show deletion preview."""
+        if not is_admin(interaction.user, self.config):
+            await _send_interaction_message(
+                interaction,
+                "Only designated admins can delete media from the library.",
+                ephemeral=True,
+            )
+            return
+
         query = name.strip()
         if not query:
             await _send_interaction_message(
@@ -352,22 +411,16 @@ class DeleteCommandsMixin(ArrBotBase):
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
 
-        caller_is_admin = is_admin(interaction.user, self.config)
-        matches = await self._find_delete_targets(
+        matches = await self._find_targets(
             media_type=media_type,
             query=query,
             user_id=interaction.user.id,
-            caller_is_admin=caller_is_admin,
+            include_all_library=True,
         )
         if not matches:
-            empty_msg = (
-                f"No {media_type} in the library or active requests matches **{query}**."
-                if caller_is_admin
-                else f"No active or pending {media_type} in your requests matches **{query}**."
-            )
             await _send_interaction_message(
                 interaction,
-                empty_msg,
+                f"No {media_type} in the library matches **{query}**.",
                 ephemeral=True,
                 delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
@@ -425,50 +478,71 @@ class DeleteCommandsMixin(ArrBotBase):
         season_specific = [r for r in owned if r.season_mode is not None]
         return season_specific or owned
 
+    @staticmethod
+    def _resolve_scope_args(
+        item: LibraryItem | DeleteTarget, season: SeasonSelection | None
+    ) -> tuple[bool, int | None, bool, str | None]:
+        is_future_season = (
+            item.media_type == "tv" and season is not None and season.future_seasons
+        )
+        season_num = (
+            season.season_number
+            if item.media_type == "tv"
+            and season is not None
+            and not season.future_seasons
+            else None
+        )
+        is_season_delete = season_num is not None
+        season_mode = "season" if is_season_delete else None
+        return is_future_season, season_num, is_season_delete, season_mode
+
+    async def _resolve_arr_id(self, item: LibraryItem | DeleteTarget) -> int | None:
+        arr_id = item.arr_id
+        if arr_id is None:
+            found_lib = await self.arr.find_in_library(
+                item.media_type, item.external_id
+            )
+            if found_lib is not None:
+                arr_id = found_lib.arr_id
+        return arr_id
+
     async def _cancel_pending_requests(
         self,
         interaction: discord.Interaction,
         *,
         target_reqs: Sequence[MediaRequest],
-        caller_is_admin: bool,
         display_title: str,
     ) -> str:
-        """Cancel pending/incomplete requests immediately without admin deletion approval."""
+        """Cancel the caller's pending/incomplete requests while preserving other users' downloads."""
         for req in target_reqs:
-            if not caller_is_admin and await self._has_other_arr_requests(req):  # type: ignore[attr-defined]
+            if await self._has_other_arr_requests(req):  # type: ignore[attr-defined]
                 await self._release_season_from_arr(req)  # type: ignore[attr-defined]
-            else:
-                other_same_season = (
-                    False
-                    if caller_is_admin
-                    else await self._has_other_same_season_requests(req)  # type: ignore[attr-defined]
+            elif not await self._has_other_same_season_requests(req):  # type: ignore[attr-defined]
+                season_num = (
+                    req.season_number
+                    if req.season_mode == "season"
+                    else req.tracked_season_number
                 )
-                if not other_same_season:
-                    season_num = (
-                        req.season_number
-                        if req.season_mode == "season"
-                        else req.tracked_season_number
+                if req.season_mode != "future" or season_num is not None:
+                    queue_item = await self.arr.find_in_queue(
+                        req.media_type,
+                        arr_id=req.arr_id,
+                        external_id=req.external_id,
+                        season_number=season_num,
                     )
-                    if req.season_mode != "future" or season_num is not None:
-                        queue_item = await self.arr.find_in_queue(
+                    if queue_item is not None:
+                        await self.arr.remove_from_queue(
                             req.media_type,
-                            arr_id=req.arr_id,
-                            external_id=req.external_id,
-                            season_number=season_num,
+                            queue_item.queue_id,
+                            remove_from_client=True,
                         )
-                        if queue_item is not None:
-                            await self.arr.remove_from_queue(
-                                req.media_type,
-                                queue_item.queue_id,
-                                remove_from_client=True,
-                            )
-                    season_sel = self._season_selection_for_request(req)  # type: ignore[attr-defined]
-                    if (
-                        season_sel is not None
-                        and req.arr_id is not None
-                        and hasattr(self.arr, "unmonitor_series_season")
-                    ):
-                        await self.arr.unmonitor_series_season(req.arr_id, season_sel)
+                season_sel = self._season_selection_for_request(req)  # type: ignore[attr-defined]
+                if (
+                    season_sel is not None
+                    and req.arr_id is not None
+                    and hasattr(self.arr, "unmonitor_series_season")
+                ):
+                    await self.arr.unmonitor_series_season(req.arr_id, season_sel)
 
             await self.db.update_request_status(req.id, RequestStatus.CANCELLED)
             await self._cancel_pending_approvals_for_request(
@@ -489,222 +563,90 @@ class DeleteCommandsMixin(ArrBotBase):
             )
         return f"Cancelled {len(target_reqs)} pending requests for **{display_title}**."
 
-    async def _on_delete_confirmed(
+    async def _execute_library_deletion(
         self,
         interaction: discord.Interaction,
+        *,
         item: LibraryItem | DeleteTarget,
-        season: SeasonSelection | None = None,
+        arr_id: int,
+        season: SeasonSelection | None,
+        season_num: int | None,
+        is_season_delete: bool,
+        display_title: str,
+        scoped_reqs: Sequence[MediaRequest],
     ) -> None:
-        """Execute deletion, release shared ownership, or cancel pending requests."""
-        caller_is_admin = is_admin(interaction.user, self.config)
-        is_future_season = (
-            item.media_type == "tv" and season is not None and season.future_seasons
-        )
-        season_num = (
-            season.season_number
-            if item.media_type == "tv"
-            and season is not None
-            and not season.future_seasons
-            else None
-        )
-        is_season_delete = season_num is not None
-        season_mode = "season" if is_season_delete else None
-        display_title = self._format_title_with_season(
-            item.title,
-            season=season if (is_season_delete or is_future_season) else None,
-        )
-
-        active_reqs = await self.db.find_active_requests(
-            media_type=item.media_type, external_id=item.external_id
-        )
-        scoped_reqs = self._filter_requests_for_scope(
-            active_reqs, is_future_season=is_future_season, season_num=season_num
-        )
-        caller_reqs = self._select_caller_requests(scoped_reqs, interaction.user.id)
-
-        if not caller_is_admin and not caller_reqs:
-            await _edit_or_send(
-                interaction,
-                f"You do not have an active request for **{display_title}**.",
-                embed=None,
-                view=None,
-                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-            )
-            return
-
-        target_reqs = scoped_reqs if caller_is_admin else caller_reqs
-        if isinstance(item, DeleteTarget):
-            s_opt = item.get_season_option(season)
-            target_is_pending = (
-                s_opt.is_pending if s_opt is not None else item.is_pending
-            )
-        else:
-            target_is_pending = not item.has_file
-
-        is_pending_target = (
-            bool(target_reqs)
-            and target_is_pending
-            and all(r.status in INCOMPLETE_REQUEST_STATUSES for r in target_reqs)
-        )
-
-        if is_pending_target:
-            reply = await self._cancel_pending_requests(
-                interaction,
-                target_reqs=target_reqs,
-                caller_is_admin=caller_is_admin,
-                display_title=display_title,
-            )
-            await _edit_or_send(
-                interaction,
-                reply,
-                embed=None,
-                view=None,
-                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-            )
-            return
-
-        if not caller_is_admin:
-            other_active = [
-                r
-                for r in scoped_reqs
-                if r.user_id != interaction.user.id
-                and r.status
-                in (
-                    RequestStatus.APPROVED,
-                    RequestStatus.PENDING,
-                    RequestStatus.DOWNLOADING,
-                    RequestStatus.COMPLETED,
-                )
-            ]
-            if other_active:
-                for req in caller_reqs:
-                    await self.db.update_request_status(req.id, RequestStatus.DELETED)
-                    log_media_request(
-                        user_id=interaction.user.id,
-                        username=str(interaction.user),
-                        media_type=req.media_type,
-                        title=display_title,
-                        external_id=req.external_id,
-                        status="deleted",
-                    )
-                try:
-                    arr_id = item.arr_id
-                    if arr_id is None:
-                        found_lib = await self.arr.find_in_library(
-                            item.media_type, item.external_id
-                        )
-                        if found_lib is not None:
-                            arr_id = found_lib.arr_id
-                    if arr_id is not None:
-                        remaining_user_reqs = await self.db.find_active_requests(
-                            media_type=item.media_type,
-                            external_id=item.external_id,
-                            user_id=interaction.user.id,
-                        )
-                        if not remaining_user_reqs:
-                            await self.arr.untag_label(
-                                item.media_type, arr_id, str(interaction.user.id)
-                            )
-                except ArrServiceError as exc:
-                    log_api_error(
-                        service="radarr" if item.media_type == "movie" else "sonarr",
-                        operation="untag_released_requester",
-                        error=exc,
-                        user_id=interaction.user.id,
-                        context=f"external_id={item.external_id}",
-                    )
-                await _edit_or_send(
-                    interaction,
-                    f"Released your request for **{display_title}** (kept for other requester(s)).",
-                    embed=None,
-                    view=None,
-                    delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-                )
-                return
-
-        arr_id = item.arr_id
-        if arr_id is None:
-            found_lib = await self.arr.find_in_library(
-                item.media_type, item.external_id
-            )
-            if found_lib is not None:
-                arr_id = found_lib.arr_id
-
-        if arr_id is None:
-            for req in target_reqs:
-                await self.db.update_request_status(req.id, RequestStatus.DELETED)
-            await _edit_or_send(
-                interaction,
-                f"Removed **{display_title}** from tracked requests (not found in library).",
-                embed=None,
-                view=None,
-                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-            )
-            return
-
-        size_gb = item.size_on_disk_gb
-        if isinstance(item, DeleteTarget):
-            s_opt = item.get_season_option(season)
-            if s_opt is not None:
-                size_gb = s_opt.size_gb
-        elif season_num is not None:
-            season_info = item.get_season(season_num)
-            if season_info is not None:
-                size_gb = season_info.size_on_disk_gb
-        if size_gb <= 0 and target_reqs:
-            size_gb = target_reqs[0].size_gb
-
-        needs_approval = (
-            self.config.approvals.require_for_deletions and not caller_is_admin
-        )
-        if needs_approval:
-            approval = await self._nominate_for_deletion_approval(  # type: ignore[attr-defined]
-                interaction,
-                media_type=item.media_type,
-                title=item.title,
-                external_id=item.external_id,
-                arr_id=arr_id,
-                size_gb=size_gb,
-                active_req=caller_reqs[0] if caller_reqs else None,
-                season_number=season_num,
-                season_mode=season_mode,
-            )
-            await _edit_or_send(
-                interaction,
-                f"Deletion of **{display_title}** has been submitted for admin approval (#{approval.id}).",
-                embed=None,
-                view=None,
-                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
-            )
-            return
-
+        """Delete media or season from Radarr/Sonarr, update DB state, and notify channel."""
         if season_num is not None:
             series_deleted = await self.arr.delete_series_season(arr_id, season_num)
             if series_deleted:
+                await self._cancel_pending_approvals_for_media(  # type: ignore[attr-defined]
+                    media_type=item.media_type,
+                    external_id=item.external_id,
+                    cancelled_by=interaction.user.id,
+                )
                 await self.db.update_active_requests_status(
                     media_type=item.media_type,
                     external_id=item.external_id,
                     status=RequestStatus.DELETED,
                     from_statuses=DELETABLE_REQUEST_STATUSES,
                 )
+                await self.db.update_active_requests_status(
+                    media_type=item.media_type,
+                    external_id=item.external_id,
+                    status=RequestStatus.CANCELLED,
+                    from_statuses=(RequestStatus.PENDING_APPROVAL,),
+                )
                 reply = (
                     f"Deleted **{display_title}** and removed **{item.title}** "
                     "from Sonarr (no remaining seasons)."
                 )
             else:
+                await self._cancel_pending_approvals_for_media(  # type: ignore[attr-defined]
+                    media_type=item.media_type,
+                    external_id=item.external_id,
+                    cancelled_by=interaction.user.id,
+                    season_number=season_num,
+                )
                 await self.db.mark_season_requests_deleted(
                     media_type=item.media_type,
                     external_id=item.external_id,
                     season_number=season_num,
                 )
+                for req in scoped_reqs:
+                    if req.status == RequestStatus.PENDING_APPROVAL:
+                        await self.db.update_request_status(
+                            req.id, RequestStatus.CANCELLED
+                        )
                 reply = f"Deleted **{display_title}** from Sonarr."
         else:
+            queue_item = await self.arr.find_in_queue(
+                item.media_type,
+                arr_id=arr_id,
+                external_id=item.external_id,
+            )
+            if queue_item is not None:
+                await self.arr.remove_from_queue(
+                    item.media_type,
+                    queue_item.queue_id,
+                    remove_from_client=True,
+                )
             await self.arr.delete_media(item.media_type, arr_id, delete_files=True)
+            await self._cancel_pending_approvals_for_media(  # type: ignore[attr-defined]
+                media_type=item.media_type,
+                external_id=item.external_id,
+                cancelled_by=interaction.user.id,
+            )
             await self.db.update_active_requests_status(
                 media_type=item.media_type,
                 external_id=item.external_id,
                 status=RequestStatus.DELETED,
                 from_statuses=DELETABLE_REQUEST_STATUSES,
+            )
+            await self.db.update_active_requests_status(
+                media_type=item.media_type,
+                external_id=item.external_id,
+                status=RequestStatus.CANCELLED,
+                from_statuses=(RequestStatus.PENDING_APPROVAL,),
             )
             reply = (
                 f"Deleted **{display_title}** from "
@@ -733,4 +675,265 @@ class DeleteCommandsMixin(ArrBotBase):
                 item.title,
                 season=season if is_season_delete else None,
             ),
+        )
+
+    async def _on_remove_confirmed(
+        self,
+        interaction: discord.Interaction,
+        item: LibraryItem | DeleteTarget,
+        season: SeasonSelection | None = None,
+    ) -> None:
+        """Remove caller's request, deleting media only if no other requests persist."""
+        caller_is_admin = is_admin(interaction.user, self.config)
+        is_future_season, season_num, is_season_delete, season_mode = (
+            self._resolve_scope_args(item, season)
+        )
+        display_title = self._format_title_with_season(
+            item.title,
+            season=season if (is_season_delete or is_future_season) else None,
+        )
+
+        active_reqs = await self.db.find_active_requests(
+            media_type=item.media_type, external_id=item.external_id
+        )
+        scoped_reqs = self._filter_requests_for_scope(
+            active_reqs, is_future_season=is_future_season, season_num=season_num
+        )
+        caller_reqs = self._select_caller_requests(scoped_reqs, interaction.user.id)
+
+        if not caller_reqs:
+            await _edit_or_send(
+                interaction,
+                f"You do not have an active request for **{display_title}**.",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        if isinstance(item, DeleteTarget):
+            s_opt = item.get_season_option(season)
+            target_is_pending = (
+                s_opt.is_pending if s_opt is not None else item.is_pending
+            )
+        else:
+            target_is_pending = not item.has_file
+
+        is_pending_target = target_is_pending and all(
+            r.status in INCOMPLETE_REQUEST_STATUSES for r in caller_reqs
+        )
+        if is_pending_target:
+            reply = await self._cancel_pending_requests(
+                interaction,
+                target_reqs=caller_reqs,
+                display_title=display_title,
+            )
+            await _edit_or_send(
+                interaction,
+                reply,
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        other_active = [
+            r
+            for r in scoped_reqs
+            if r.user_id != interaction.user.id
+            and r.status
+            in (
+                RequestStatus.APPROVED,
+                RequestStatus.PENDING,
+                RequestStatus.DOWNLOADING,
+                RequestStatus.COMPLETED,
+            )
+        ]
+        if other_active:
+            for req in caller_reqs:
+                await self.db.update_request_status(req.id, RequestStatus.DELETED)
+                log_media_request(
+                    user_id=interaction.user.id,
+                    username=str(interaction.user),
+                    media_type=req.media_type,
+                    title=display_title,
+                    external_id=req.external_id,
+                    status="deleted",
+                )
+            try:
+                arr_id = await self._resolve_arr_id(item)
+                if arr_id is not None:
+                    remaining_user_reqs = await self.db.find_active_requests(
+                        media_type=item.media_type,
+                        external_id=item.external_id,
+                        user_id=interaction.user.id,
+                    )
+                    if not remaining_user_reqs:
+                        await self.arr.untag_label(
+                            item.media_type, arr_id, str(interaction.user.id)
+                        )
+            except ArrServiceError as exc:
+                log_api_error(
+                    service="radarr" if item.media_type == "movie" else "sonarr",
+                    operation="untag_released_requester",
+                    error=exc,
+                    user_id=interaction.user.id,
+                    context=f"external_id={item.external_id}",
+                )
+            await _edit_or_send(
+                interaction,
+                f"Released your request for **{display_title}** (kept for other requester(s)).",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        arr_id = await self._resolve_arr_id(item)
+        if arr_id is None:
+            for req in caller_reqs:
+                await self.db.update_request_status(req.id, RequestStatus.DELETED)
+            await _edit_or_send(
+                interaction,
+                f"Removed **{display_title}** from tracked requests (not found in library).",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        size_gb = item.size_on_disk_gb
+        if isinstance(item, DeleteTarget):
+            s_opt = item.get_season_option(season)
+            if s_opt is not None:
+                size_gb = s_opt.size_gb
+        elif season_num is not None:
+            season_info = item.get_season(season_num)
+            if season_info is not None:
+                size_gb = season_info.size_on_disk_gb
+        if size_gb <= 0:
+            size_gb = caller_reqs[0].size_gb
+
+        needs_approval = (
+            self.config.approvals.require_for_deletions and not caller_is_admin
+        )
+        if needs_approval:
+            approval = await self._nominate_for_deletion_approval(  # type: ignore[attr-defined]
+                interaction,
+                media_type=item.media_type,
+                title=item.title,
+                external_id=item.external_id,
+                arr_id=arr_id,
+                size_gb=size_gb,
+                active_req=caller_reqs[0],
+                season_number=season_num,
+                season_mode=season_mode,
+            )
+            await _edit_or_send(
+                interaction,
+                f"Deletion of **{display_title}** has been submitted for admin approval (#{approval.id}).",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        await self._execute_library_deletion(
+            interaction,
+            item=item,
+            arr_id=arr_id,
+            season=season,
+            season_num=season_num,
+            is_season_delete=is_season_delete,
+            display_title=display_title,
+            scoped_reqs=scoped_reqs,
+        )
+
+    async def _on_delete_confirmed(
+        self,
+        interaction: discord.Interaction,
+        item: LibraryItem | DeleteTarget,
+        season: SeasonSelection | None = None,
+    ) -> None:
+        """Admin-only deletion of a library item or season regardless of active requests."""
+        if not is_admin(interaction.user, self.config):
+            await _edit_or_send(
+                interaction,
+                "Only designated admins can delete media from the library.",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        is_future_season, season_num, is_season_delete, _ = self._resolve_scope_args(
+            item, season
+        )
+        display_title = self._format_title_with_season(
+            item.title,
+            season=season if (is_season_delete or is_future_season) else None,
+        )
+
+        active_reqs = await self.db.find_active_requests(
+            media_type=item.media_type, external_id=item.external_id
+        )
+        scoped_reqs = self._filter_requests_for_scope(
+            active_reqs, is_future_season=is_future_season, season_num=season_num
+        )
+        arr_id = await self._resolve_arr_id(item)
+
+        if is_future_season:
+            if arr_id is not None and hasattr(self.arr, "unmonitor_series_season"):
+                await self.arr.unmonitor_series_season(
+                    arr_id, SeasonSelection(future_seasons=True)
+                )
+            await self._cancel_pending_approvals_for_media(  # type: ignore[attr-defined]
+                media_type=item.media_type,
+                external_id=item.external_id,
+                cancelled_by=interaction.user.id,
+                future_only=True,
+            )
+            for req in scoped_reqs:
+                await self.db.update_request_status(req.id, RequestStatus.CANCELLED)
+            await _edit_or_send(
+                interaction,
+                f"Stopped monitoring future seasons for **{item.title}** and cancelled {len(scoped_reqs)} request(s).",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        if arr_id is None:
+            await self._cancel_pending_approvals_for_media(  # type: ignore[attr-defined]
+                media_type=item.media_type,
+                external_id=item.external_id,
+                cancelled_by=interaction.user.id,
+                season_number=season_num,
+            )
+            for req in scoped_reqs:
+                target_status = (
+                    RequestStatus.CANCELLED
+                    if req.status == RequestStatus.PENDING_APPROVAL
+                    else RequestStatus.DELETED
+                )
+                await self.db.update_request_status(req.id, target_status)
+            await _edit_or_send(
+                interaction,
+                f"Removed **{display_title}** from tracked requests (not found in library).",
+                embed=None,
+                view=None,
+                delete_after=REQUEST_DISMISS_AFTER_SECONDS,
+            )
+            return
+
+        await self._execute_library_deletion(
+            interaction,
+            item=item,
+            arr_id=arr_id,
+            season=season,
+            season_num=season_num,
+            is_season_delete=is_season_delete,
+            display_title=display_title,
+            scoped_reqs=scoped_reqs,
         )

@@ -8,6 +8,7 @@ from arrbot.arr_service import SeasonSelection
 from arrbot.bot.base import ArrBotBase
 from arrbot.db import (
     ApprovalActionType,
+    ApprovalStatus,
     MediaRequest,
     PendingApproval,
     RequestStatus,
@@ -17,6 +18,44 @@ from arrbot.logger import log_media_deletion
 
 class DeletionHelpersMixin(ArrBotBase):
     """Shared helpers for approval nomination, queue release, and season unmonitoring."""
+
+    async def _cancel_pending_approvals_for_request(
+        self, request_id: int, *, cancelled_by: int
+    ) -> None:
+        """Cancel any unresolved approval rows linked to a request."""
+        for pending in await self.db.list_pending_approvals():
+            if pending.request_id == request_id:
+                await self.db.resolve_approval(
+                    pending.id,
+                    decision=ApprovalStatus.CANCELLED,
+                    decided_by=cancelled_by,
+                )
+
+    async def _cancel_pending_approvals_for_media(
+        self,
+        *,
+        media_type: str,
+        external_id: int,
+        cancelled_by: int,
+        season_number: int | None = None,
+        future_only: bool = False,
+    ) -> None:
+        """Cancel unresolved approval rows matching a deleted media item or season."""
+        for pending in await self.db.list_pending_approvals():
+            if pending.media_type != media_type or pending.external_id != external_id:
+                continue
+            if future_only and pending.season_mode != "future":
+                continue
+            if season_number is not None and not (
+                pending.season_mode == "season"
+                and pending.season_number == season_number
+            ):
+                continue
+            await self.db.resolve_approval(
+                pending.id,
+                decision=ApprovalStatus.CANCELLED,
+                decided_by=cancelled_by,
+            )
 
     async def _nominate_for_deletion_approval(
         self,

@@ -28,6 +28,7 @@ def register_bot_commands(bot: Any) -> None:
     sync_group = app_commands.Group(
         name="sync",
         description="Admin: sync Radarr or Sonarr tags with tracked requests",
+        default_permissions=discord.Permissions(administrator=True),
     )
 
     @sync_group.command(
@@ -44,33 +45,48 @@ def register_bot_commands(bot: Any) -> None:
     async def sync_movie(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="movie")
 
+    remove_group = app_commands.Group(
+        name="remove",
+        description="Remove your media request or cancel a pending request",
+    )
+
+    @remove_group.command(
+        name="tv",
+        description="Remove your request for a TV series/season or cancel a pending TV request",
+    )
+    @app_commands.describe(name="TV series title to search in your requests")
+    async def remove_tv(interaction: discord.Interaction, name: str) -> None:
+        await bot.handle_remove_command(interaction, media_type="tv", name=name)
+
+    @remove_group.command(
+        name="movie",
+        description="Remove your request for a movie or cancel a pending movie request",
+    )
+    @app_commands.describe(name="Movie title to search in your requests")
+    async def remove_movie(interaction: discord.Interaction, name: str) -> None:
+        await bot.handle_remove_command(interaction, media_type="movie", name=name)
+
     delete_group = app_commands.Group(
         name="delete",
-        description="Delete requested media or cancel pending requests",
+        description="Admin: delete media or a TV season from the library",
+        default_permissions=discord.Permissions(administrator=True),
     )
 
     @delete_group.command(
         name="tv",
-        description="Delete a requested TV series/season or cancel a pending TV request",
+        description="Admin: delete a TV series or season from Sonarr",
     )
-    @app_commands.describe(name="TV series title to search in your requests")
+    @app_commands.describe(name="TV series title to search in the library")
     async def delete_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="tv", name=name)
 
     @delete_group.command(
         name="movie",
-        description="Delete a requested movie or cancel a pending movie request",
+        description="Admin: delete a movie from Radarr",
     )
-    @app_commands.describe(name="Movie title to search in your requests")
+    @app_commands.describe(name="Movie title to search in the library")
     async def delete_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="movie", name=name)
-
-    @app_commands.command(
-        name="status",
-        description="View active downloads, completed media, and your requests",
-    )
-    async def status_command(interaction: discord.Interaction) -> None:
-        await bot.handle_status_command(interaction)
 
     @app_commands.command(
         name="help", description="Show available commands and how to use them"
@@ -79,8 +95,8 @@ def register_bot_commands(bot: Any) -> None:
         await bot.handle_help_command(interaction)
 
     @app_commands.command(
-        name="me",
-        description="View your own requests, statuses, and remaining quota",
+        name="library",
+        description="View your requested library, statuses, and remaining quota",
     )
     @app_commands.describe(status="Optional status filter")
     @app_commands.choices(
@@ -94,11 +110,11 @@ def register_bot_commands(bot: Any) -> None:
             app_commands.Choice(name="Failed", value="failed"),
         ]
     )
-    async def me_command(
+    async def library_command(
         interaction: discord.Interaction,
         status: app_commands.Choice[str] | None = None,
     ) -> None:
-        await bot.handle_my_requests_command(
+        await bot.handle_library_command(
             interaction, status=status.value if status is not None else None
         )
 
@@ -106,6 +122,7 @@ def register_bot_commands(bot: Any) -> None:
         name="users",
         description="Admin: view per-user request counts and GB totals",
     )
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
         user="Optional specific user to inspect",
         all_time="Include all-time totals instead of only the rolling quota window",
@@ -155,6 +172,7 @@ def register_bot_commands(bot: Any) -> None:
     @app_commands.command(
         name="resolve", description="Admin: resolve an open media issue report"
     )
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
         report_id="Numeric ID of the report to resolve",
         note="Optional resolution note to share with the reporter",
@@ -166,11 +184,11 @@ def register_bot_commands(bot: Any) -> None:
 
     bot.tree.add_command(request_group)
     bot.tree.add_command(sync_group)
+    bot.tree.add_command(remove_group)
     bot.tree.add_command(delete_group)
     bot.tree.add_command(report_group)
     bot.tree.add_command(resolve_command)
-    bot.tree.add_command(status_command)
     bot.tree.add_command(help_command)
-    bot.tree.add_command(me_command)
+    bot.tree.add_command(library_command)
     bot.tree.add_command(users_command)
     bot.tree.on_error = bot.on_app_command_error

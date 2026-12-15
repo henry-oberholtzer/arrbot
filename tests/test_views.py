@@ -20,6 +20,7 @@ from arrbot.views import (
     DeleteSeasonOption,
     DeleteTarget,
     MediaSelectView,
+    RemoveConfirmView,
     RequestConfirmView,
     build_completion_embed,
     build_media_preview_embed,
@@ -592,3 +593,32 @@ async def test_delete_confirm_view_with_delete_targets_labels_pending_items_and_
     del_inter = _make_interaction(50)
     await view.delete_button.callback(del_inter)
     assert submitted == [(mixed_tv, SeasonSelection(season_number=1))]
+
+
+async def test_remove_confirm_view_uses_remove_button_label() -> None:
+    target = DeleteTarget(
+        media_type="movie",
+        title="Dune",
+        external_id=438631,
+        year=2021,
+        is_pending=False,
+        status_summary="Downloaded • 12.0 GB",
+    )
+    submitted: list[tuple[DeleteTarget | LibraryItem, SeasonSelection | None]] = []
+
+    async def _on_remove(
+        inter: discord.Interaction,
+        item: LibraryItem | DeleteTarget,
+        season: SeasonSelection | None,
+    ) -> None:
+        submitted.append((item, season))
+
+    view = RemoveConfirmView(requester_id=50, items=[target], on_submit=_on_remove)
+    assert isinstance(view, DeleteConfirmView)
+    assert view.remove_button.label == "Remove"
+    assert view.remove_button.style == discord.ButtonStyle.danger
+
+    rem_inter = _make_interaction(50)
+    await view.remove_button.callback(rem_inter)
+    assert submitted == [(target, None)]
+    assert view.remove_button.disabled

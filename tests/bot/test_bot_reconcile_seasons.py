@@ -78,7 +78,7 @@ async def test_completed_request_double_checked_against_arr_reconciles_stale_db(
         in inter.response.edit_message.await_args.kwargs["content"]
     )
 
-    # If Radarr confirms it IS present with has_file=True, request is blocked and DB stays COMPLETED
+    # If Radarr confirms it IS present with has_file=True, Carol attaches (tags + COMPLETED) without re-adding
     arr.add_media.reset_mock()
     arr.find_in_library.reset_mock()
     completed = await db.create_request(
@@ -106,11 +106,17 @@ async def test_completed_request_double_checked_against_arr_reconciles_stale_db(
     inter2 = _make_interaction(_make_user(203, "carol"))
     await bot._on_request_selected(inter2, media_type="movie", result=item)
     assert (
-        "already in the library"
+        "Added you to **Inception** (already in library)!"
         in inter2.response.edit_message.await_args.kwargs["content"]
     )
+    arr.tag_requester.assert_awaited_once_with("movie", 77, 203)
     arr.add_media.assert_not_awaited()
+    arr.search_existing.assert_not_awaited()
     assert (await db.get_request(completed.id)).status == RequestStatus.COMPLETED  # type: ignore[union-attr]
+    carol_reqs = await db.list_requests(user_id=203)
+    assert len(carol_reqs) == 1
+    assert carol_reqs[0].status == RequestStatus.COMPLETED
+    assert carol_reqs[0].arr_id == 77
 
 
 async def test_existing_library_item_without_file_triggers_search_option_b(
@@ -216,13 +222,21 @@ async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_l
     assert all(opt.description is None for opt in view.season_select.options)
     assert view.selected_season == SeasonSelection(season_number=2)
 
-    # Choosing Season 1 (already downloaded) is blocked
+    # Choosing Season 1 (already downloaded) attaches user with tag + COMPLETED without re-searching
+    s1_inter = _make_interaction(user)
     await bot._on_request_selected(
-        _make_interaction(user),
+        s1_inter,
         media_type="tv",
         result=show,
         season=SeasonSelection(season_number=1),
     )
+    assert (
+        "Added you to **Severance (Season 1)** (already in library)!"
+        in s1_inter.response.edit_message.await_args.kwargs["content"]
+    )
+    arr.tag_requester.assert_awaited_once_with("tv", 15, 201)
+    arr.request_series_season.assert_not_awaited()
+
     # Submitting Season 2 on existing library series calls request_series_season
     submit_inter = _make_interaction(user)
     await view.submit_button.callback(submit_inter)
@@ -242,19 +256,21 @@ async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_l
     assert arr.request_series_season.await_count == 2
     reqs = await db.list_requests(user_id=201)
     assert [
-        (r.season_mode, r.season_number, r.baseline_season_number) for r in reqs
+        (r.season_mode, r.season_number, r.baseline_season_number, r.status)
+        for r in reqs
     ] == [
-        ("future", None, 2),
-        ("season", 2, None),
+        ("future", None, 2, RequestStatus.PENDING),
+        ("season", 2, None, RequestStatus.PENDING),
+        ("season", 1, None, RequestStatus.COMPLETED),
     ]
 
-    # /me displays season labels
-    me_inter = _make_interaction(user, command_name="me")
-    await bot.handle_my_requests_command(me_inter)
-    me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
-    me_text = me_embed.fields[0].value or ""
-    assert "Severance (Season 2)" in me_text
-    assert "Severance (Future Seasons)" in me_text
+    # /library displays season labels
+    lib_inter = _make_interaction(user, command_name="library")
+    await bot.handle_library_command(lib_inter)
+    lib_embed: discord.Embed = lib_inter.followup.send.await_args.kwargs["embed"]
+    lib_text = lib_embed.description or ""
+    assert "Severance (Season 2)" in lib_text
+    assert "Severance (Future Seasons)" in lib_text
 
 
 async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seasons(
@@ -304,7 +320,7 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
         season_number=2,
     )
     cancel_inter = _make_interaction(user)
-    await bot._on_delete_confirmed(
+    await bot._on_remove_confirmed(
         cancel_inter,
         LibraryItem(
             media_type="tv",

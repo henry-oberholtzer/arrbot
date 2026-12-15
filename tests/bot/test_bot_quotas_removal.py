@@ -60,8 +60,8 @@ async def test_delete_cancels_pending_request_queue_db_and_approval(
     )
 
     user = _make_user(201, "alice")
-    inter = _make_interaction(user, command_name="delete movie")
-    await bot.handle_delete_command(inter, media_type="movie", name="Pending")
+    inter = _make_interaction(user, command_name="remove movie")
+    await bot.handle_remove_command(inter, media_type="movie", name="Pending")
 
     view: DeleteConfirmView = inter.followup.send.await_args.kwargs["view"]
     assert isinstance(view.selected_item, DeleteTarget)
@@ -140,12 +140,12 @@ async def test_max_requests_blocks_without_prompt_until_user_deletes(
 
     edit_kwargs = inter.response.edit_message.await_args.kwargs
     assert "Request limit reached: 1/1" in edit_kwargs["content"]
-    assert "delete a request before submitting" in edit_kwargs["content"]
+    assert "remove a request with `/remove` before submitting" in edit_kwargs["content"]
     assert edit_kwargs["view"] is None
     arr.add_media.assert_not_awaited()
 
-    # Cancelling incomplete request via /delete still leaves user blocked
-    await bot._on_delete_confirmed(
+    # Cancelling incomplete request via /remove still leaves user blocked
+    await bot._on_remove_confirmed(
         _make_interaction(user),
         DeleteTarget(
             media_type="movie",
@@ -164,8 +164,8 @@ async def test_max_requests_blocks_without_prompt_until_user_deletes(
     )
     arr.add_media.assert_not_awaited()
 
-    # Deleting the completed item via /delete allows the new request to proceed
-    await bot._on_delete_confirmed(
+    # Removing the completed item via /remove allows the new request to proceed
+    await bot._on_remove_confirmed(
         _make_interaction(user),
         LibraryItem(
             media_type="movie",
@@ -246,7 +246,7 @@ async def test_max_requests_with_out_of_window_deletion_and_pending_deletion_app
 
     user = _make_user(201, "alice")
     # Nominate out-of-window show for deletion -> PENDING_DELETION counts as deleted
-    await bot._on_delete_confirmed(
+    await bot._on_remove_confirmed(
         _make_interaction(user),
         LibraryItem(
             media_type="tv",
@@ -361,8 +361,8 @@ async def test_max_gb_allows_pushing_over_limit_then_blocks_until_below(
     assert "Storage quota exceeded: 25.0 GB used (limit: 20.0 GB" in over_msg
     assert "below the limit" in over_msg
 
-    # Delete Existing Film (15.0 GB) -> remaining usage is 10.0 GB (< 20.0 GB) -> allowed again
-    await bot._on_delete_confirmed(
+    # Remove Existing Film (15.0 GB) -> remaining usage is 10.0 GB (< 20.0 GB) -> allowed again
+    await bot._on_remove_confirmed(
         _make_interaction(user),
         LibraryItem(
             media_type="movie",
