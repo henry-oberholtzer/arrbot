@@ -7,7 +7,6 @@ from typing import Any
 
 from arrbot.arr_service.library import LibraryMixin
 from arrbot.arr_service.models import (
-    DuplicateMediaError,
     LibraryItem,
     MediaSearchResult,
     SeasonSelection,
@@ -77,17 +76,47 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
 
         if not skip_duplicate_check:
             dup = await self.check_duplicate(normalized, external_id, season=season)
-            if dup.queue_item is not None:
-                raise DuplicateMediaError(
-                    service,
-                    "add_media",
-                    f"'{payload.get('title', external_id)}' is already in the download queue.",
-                )
             if dup.library_item is not None:
-                raise DuplicateMediaError(
-                    service,
-                    "add_media",
-                    f"'{dup.library_item.title}' is already in the library.",
+                lib = dup.library_item
+                if dup.queue_item is not None:
+                    if requester_id is not None:
+                        await self.tag_requester(normalized, lib.arr_id, requester_id)
+                    return lib
+                if normalized == "tv" and season is not None:
+                    s_info = (
+                        lib.get_season(season.season_number)
+                        if not season.future_seasons
+                        and season.season_number is not None
+                        else None
+                    )
+                    if s_info is not None and s_info.is_completed:
+                        if requester_id is not None:
+                            await self.tag_requester(
+                                normalized, lib.arr_id, requester_id
+                            )
+                        return lib
+                    return await self.request_series_season(
+                        lib.arr_id, season, requester_id=requester_id
+                    )
+                if requester_id is not None:
+                    await self.tag_requester(normalized, lib.arr_id, requester_id)
+                if not lib.has_file:
+                    await self.search_existing(normalized, lib.arr_id)
+                return lib
+            if dup.queue_item is not None:
+                if dup.queue_item.arr_id is not None and requester_id is not None:
+                    await self.tag_requester(
+                        normalized, dup.queue_item.arr_id, requester_id
+                    )
+                return LibraryItem(
+                    media_type=normalized,
+                    arr_id=dup.queue_item.arr_id or 0,
+                    external_id=external_id,
+                    title=str(payload.get("title") or dup.queue_item.title),
+                    year=_extract_int(payload.get("year")),
+                    size_on_disk_gb=0.0,
+                    monitored=True,
+                    has_file=False,
                 )
 
         merged_tags: list[int] | None = None
