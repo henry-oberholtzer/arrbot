@@ -46,8 +46,9 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
     assert "- `/report movie <name> <issue>`" in content
     assert "- `/report tv <name> <issue>`" in content
     assert "downloaded media requires admin approval" in content
-    assert "- `/me [status]`" in content
+    assert "- `/library [status]`" in content
     assert "- `/help`" in content
+    assert "/me" not in content
     assert "/status" not in content
     assert "/users" not in content
     assert "/sync" not in content
@@ -84,7 +85,7 @@ async def test_help_command_shows_admin_commands_for_admin_user_and_role(
         assert "requires admin approval" not in content
 
 
-async def test_requests_me_excludes_deleted_cancelled_and_pending_deletion_but_shows_rejected(
+async def test_library_excludes_deleted_cancelled_and_pending_deletion_but_shows_rejected(
     make_bot,
 ) -> None:
     bot, _, db, _ = await make_bot()
@@ -132,33 +133,35 @@ async def test_requests_me_excludes_deleted_cancelled_and_pending_deletion_but_s
             status=RequestStatus.DELETED,
         )
 
-    me_inter = _make_interaction(user, command_name="me")
-    await bot.handle_my_requests_command(me_inter)
-    embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
-    assert embed.fields[0].name == "Tracked Requests (2)"
-    field_text = embed.fields[0].value or ""
-    assert "Kept Movie" in field_text
-    assert "Rejected Movie" in field_text
-    assert "Cancelled Movie" not in field_text
-    assert "Pending Deletion Movie" not in field_text
-    assert "Deleted Movie" not in field_text
+    lib_inter = _make_interaction(user, command_name="library")
+    await bot.handle_library_command(lib_inter)
+    embed: discord.Embed = lib_inter.followup.send.await_args.kwargs["embed"]
+    assert embed.title == "Your Library"
+    assert embed.fields == []
+    desc_text = embed.description or ""
+    assert "Kept Movie" in desc_text
+    assert "Rejected Movie" in desc_text
+    assert "Cancelled Movie" not in desc_text
+    assert "Pending Deletion Movie" not in desc_text
+    assert "Deleted Movie" not in desc_text
 
-    deleted_filter_inter = _make_interaction(user, command_name="me")
-    await bot.handle_my_requests_command(deleted_filter_inter, status="deleted")
+    deleted_filter_inter = _make_interaction(user, command_name="library")
+    await bot.handle_library_command(deleted_filter_inter, status="deleted")
     filtered_embed: discord.Embed = (
         deleted_filter_inter.followup.send.await_args.kwargs["embed"]
     )
-    assert filtered_embed.fields[0].name == "Tracked Requests (0)"
-    assert filtered_embed.fields[0].value == "No matching requests found."
+    assert filtered_embed.title == "Your Library"
+    assert filtered_embed.fields == []
+    assert filtered_embed.description == "No matching requests found."
 
 
-async def test_requests_me_shows_all_requests_and_chunks_for_discord_limits(
+async def test_library_shows_all_requests_and_fits_in_description(
     make_bot,
 ) -> None:
     bot, _, db, _ = await make_bot(max_requests=20, max_gb=500.0)
     user = _make_user(201, "alice")
 
-    # 25 non-deleted requests (> old limit of 15 and > 1024-char single field limit)
+    # 25 non-deleted requests fit in a single description embed with no Tracked Requests headers
     for idx in range(25):
         await db.create_request(
             user_id=201,
@@ -170,24 +173,26 @@ async def test_requests_me_shows_all_requests_and_chunks_for_discord_limits(
             status=RequestStatus.COMPLETED if idx < 20 else RequestStatus.REJECTED,
         )
 
-    me_inter = _make_interaction(user, command_name="me")
-    await bot.handle_my_requests_command(me_inter)
+    lib_inter = _make_interaction(user, command_name="library")
+    await bot.handle_library_command(lib_inter)
 
     sent_embeds = [
-        call.kwargs["embed"] for call in me_inter.followup.send.await_args_list
+        call.kwargs["embed"] for call in lib_inter.followup.send.await_args_list
     ]
     assert len(sent_embeds) == 1
     embed = sent_embeds[0]
-    assert embed.fields[0].name == "Tracked Requests (25)"
-    assert len(embed.fields) >= 2
-    assert all(len(f.value or "") <= 1024 for f in embed.fields)
-    combined = "\n".join(f.value or "" for f in embed.fields)
+    assert embed.title == "Your Library"
+    assert embed.fields == []
+    assert len(embed.description or "") <= 4096
+    assert "Tracked Requests" not in (embed.description or "")
     for idx in range(25):
-        assert f"Requested Movie Number {idx:02d} With Long Title" in combined
+        assert f"Requested Movie Number {idx:02d} With Long Title" in (
+            embed.description or ""
+        )
     assert embed.footer.text == "7d quota: 20/20 requests • 200.0/500.0 GB"
 
 
-async def test_requests_me_paginates_across_multiple_embeds_when_very_large(
+async def test_library_paginates_across_multiple_embeds_when_very_large(
     make_bot,
 ) -> None:
     bot, _, db, _ = await make_bot(max_requests=-1, max_gb=-1)
@@ -204,38 +209,36 @@ async def test_requests_me_paginates_across_multiple_embeds_when_very_large(
             status=RequestStatus.COMPLETED,
         )
 
-    me_inter = _make_interaction(user, command_name="me")
-    await bot.handle_my_requests_command(me_inter)
+    lib_inter = _make_interaction(user, command_name="library")
+    await bot.handle_library_command(lib_inter)
 
     sent_embeds = [
-        call.kwargs["embed"] for call in me_inter.followup.send.await_args_list
+        call.kwargs["embed"] for call in lib_inter.followup.send.await_args_list
     ]
     assert len(sent_embeds) >= 2
-    assert sent_embeds[0].title == "Your Requests"
-    assert sent_embeds[0].fields[0].name == "Tracked Requests (110)"
-    assert sent_embeds[-1].title == "Your Requests (cont.)"
+    assert sent_embeds[0].title == "Your Library"
+    assert sent_embeds[-1].title == "Your Library (cont.)"
     assert sent_embeds[-1].footer.text == "7d quota: 110 requests • 110.0 GB"
 
     combined_lines = []
     for emb in sent_embeds:
         assert len(emb) <= 6000
-        assert len(emb.fields) <= 25
-        for field in emb.fields:
-            assert len(field.value or "") <= 1024
-            combined_lines.append(field.value or "")
+        assert emb.fields == []
+        assert len(emb.description or "") <= 4096
+        assert "Tracked Requests" not in (emb.description or "")
+        combined_lines.append(emb.description or "")
     combined = "\n".join(combined_lines)
     for idx in range(110):
         assert f"Long Series Title Entry {idx:03d} Extended Name" in combined
 
 
-async def test_requests_users_target_chunks_fields_and_paginates_within_discord_limits(
+async def test_requests_users_target_renders_in_description_and_paginates_within_discord_limits(
     make_bot,
 ) -> None:
     bot, _, db, _ = await make_bot(max_requests=-1, max_gb=-1)
     admin = _make_user(100, "admin_bob")
     target = _make_user(201, "alice")
 
-    # 15 requests with long titles previously overflowed embeds.0.fields.1.value (>1024 chars)
     for idx in range(15):
         await db.create_request(
             user_id=201,
@@ -254,21 +257,19 @@ async def test_requests_users_target_chunks_fields_and_paginates_within_discord_
     sent_embeds = [call.kwargs["embed"] for call in inter.followup.send.await_args_list]
     assert len(sent_embeds) == 1
     embed = sent_embeds[0]
-    assert embed.fields[0].name == "Rolling Window Usage"
-    assert embed.fields[0].value == "15 requests, 75.0 GB over 7d"
-    assert embed.fields[1].name == "Tracked Requests (15)"
-    assert len(embed.fields) >= 3
-    for field in embed.fields:
-        assert len(field.value or "") <= 1024
-    combined = "\n".join(f.value or "" for f in embed.fields[1:])
+    assert embed.fields == []
+    desc = embed.description or ""
+    assert desc.startswith("**Rolling Window Usage:** 15 requests, 75.0 GB over 7d\n\n")
+    assert "Tracked Requests" not in desc
+    assert len(desc) <= 4096
     assert (
         "1 — **Very Long Series Title Entry Number 14 For Admin Inspection (Future Seasons)** [TV, `completed`, 5.0 GB]"
-        in combined
+        in desc
     )
     for idx in range(15):
-        assert f"Very Long Series Title Entry Number {idx:02d}" in combined
+        assert f"Very Long Series Title Entry Number {idx:02d}" in desc
 
-    # Very large history paginates cleanly across multiple embeds without exceeding 6000 chars
+    # Very large history paginates cleanly across multiple embeds without exceeding Discord limits
     for idx in range(15, 115):
         await db.create_request(
             user_id=201,
@@ -288,17 +289,14 @@ async def test_requests_users_target_chunks_fields_and_paginates_within_discord_
     ]
     assert len(large_embeds) >= 2
     assert large_embeds[0].title == f"Request Summary for {target}"
-    assert large_embeds[0].fields[1].name == "Tracked Requests (115)"
     assert large_embeds[-1].title == f"Request Summary for {target} (cont.)"
     for emb in large_embeds:
         assert len(emb.title or "") <= 256
         assert len(emb) <= 6000
-        assert len(emb.fields) <= 25
-        for field in emb.fields:
-            assert len(field.value or "") <= 1024
-    large_combined = "\n".join(
-        f.value or "" for emb in large_embeds for f in emb.fields
-    )
+        assert emb.fields == []
+        assert len(emb.description or "") <= 4096
+        assert "Tracked Requests" not in (emb.description or "")
+    large_combined = "\n".join(emb.description or "" for emb in large_embeds)
     assert "Extended Movie Request Entry 114 Long Title" in large_combined
 
 
@@ -324,15 +322,15 @@ async def test_requests_users_target_handles_empty_history_and_long_username(
     assert len(sent_embeds) == 1
     embed = sent_embeds[0]
     assert len(embed.title or "") == 256
-    assert len(embed.fields) == 1
-    assert embed.fields[0].value == "0 requests, 0.0 GB over 7d"
+    assert embed.fields == []
+    assert embed.description == "**Rolling Window Usage:** 0 requests, 0.0 GB over 7d"
 
-    # Single request with title exceeding 1024 chars is truncated cleanly to <= 1024
+    # Single request exceeding description budget is truncated cleanly within Discord limits
     await db.create_request(
         user_id=299,
         username="long_user",
         media_type="movie",
-        title="A" * 1200,
+        title="A" * 4500,
         external_id=7999,
         size_gb=1.0,
         status=RequestStatus.COMPLETED,
@@ -344,8 +342,9 @@ async def test_requests_users_target_handles_empty_history_and_long_username(
     long_title_embed: discord.Embed = long_title_inter.followup.send.await_args.kwargs[
         "embed"
     ]
-    assert len(long_title_embed.fields[1].value or "") == 1024
-    assert (long_title_embed.fields[1].value or "").endswith("…")
+    assert long_title_embed.fields == []
+    assert len(long_title_embed.description or "") <= 4096
+    assert (long_title_embed.description or "").endswith("…")
 
 
 async def test_requests_users_all_users_paginates_past_25_and_description_limit(
@@ -385,7 +384,7 @@ async def test_requests_users_all_users_paginates_past_25_and_description_limit(
         assert f"<@{uid}>" in combined
 
 
-async def test_requests_me_and_users_show_other_quota_counted_requesters(
+async def test_library_and_users_show_other_quota_counted_requesters(
     make_bot,
 ) -> None:
     # Works regardless of weighted_requests (default False)
@@ -476,7 +475,7 @@ async def test_requests_me_and_users_show_other_quota_counted_requesters(
         season_number=2,
     )
 
-    # Cancelled request for alice (also shared with bob): hidden in /me, shown without suffix in /users
+    # Cancelled request for alice (also shared with bob): hidden in /library, shown without suffix in /users
     await db.create_request(
         user_id=201,
         username="alice",
@@ -496,25 +495,25 @@ async def test_requests_me_and_users_show_other_quota_counted_requesters(
         status=RequestStatus.COMPLETED,
     )
 
-    me_inter = _make_interaction(alice, command_name="me")
-    await bot.handle_my_requests_command(me_inter)
-    me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
-    me_text = "\n".join(f.value or "" for f in me_embed.fields)
+    lib_inter = _make_interaction(alice, command_name="library")
+    await bot.handle_library_command(lib_inter)
+    lib_embed: discord.Embed = lib_inter.followup.send.await_args.kwargs["embed"]
+    lib_text = lib_embed.description or ""
     assert (
         "**Barbarella** [MOVIE, `completed`, 6.9 GB, requested by 2 other users]"
-        in me_text
+        in lib_text
     )
     assert (
         "**Rejected Shared** [MOVIE, `rejected`, 4.0 GB, requested by 1 other user]"
-        in me_text
+        in lib_text
     )
-    assert "**Severance (Season 1)** [TV, `completed`, 10.0 GB]" in me_text
-    assert "Cancelled Shared" not in me_text
+    assert "**Severance (Season 1)** [TV, `completed`, 10.0 GB]" in lib_text
+    assert "Cancelled Shared" not in lib_text
 
     admin_inter = _make_interaction(admin, command_name="users")
     await bot.handle_admin_user_requests_command(admin_inter, target_user=alice)
     admin_embed: discord.Embed = admin_inter.followup.send.await_args.kwargs["embed"]
-    admin_text = "\n".join(f.value or "" for f in admin_embed.fields[1:])
+    admin_text = admin_embed.description or ""
     assert (
         "**Barbarella** [MOVIE, `completed`, 6.9 GB, requested by 2 other users]"
         in admin_text
@@ -526,15 +525,15 @@ async def test_requests_me_and_users_show_other_quota_counted_requesters(
     assert "**Severance (Season 1)** [TV, `completed`, 10.0 GB]" in admin_text
     assert "**Cancelled Shared** [MOVIE, `cancelled`, 3.0 GB]" in admin_text
 
-    # Invoking the /me app command directly with a Choice filters by that status
-    me_cmd = bot.tree.get_command("me")
-    assert me_cmd is not None
-    choice_inter = _make_interaction(alice, command_name="me")
-    await me_cmd.callback(
+    # Invoking the /library app command directly with a Choice filters by that status
+    library_cmd = bot.tree.get_command("library")
+    assert library_cmd is not None
+    choice_inter = _make_interaction(alice, command_name="library")
+    await library_cmd.callback(
         choice_inter,  # type: ignore[arg-type]
         status=discord.app_commands.Choice(name="Rejected", value="rejected"),
     )
     choice_embed: discord.Embed = choice_inter.followup.send.await_args.kwargs["embed"]
-    choice_text = "\n".join(f.value or "" for f in choice_embed.fields)
+    choice_text = choice_embed.description or ""
     assert "Rejected Shared" in choice_text
     assert "Barbarella" not in choice_text

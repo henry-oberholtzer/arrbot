@@ -264,13 +264,13 @@ async def test_request_tv_allows_selecting_season_and_future_even_when_show_in_l
         ("season", 1, None, RequestStatus.COMPLETED),
     ]
 
-    # /me displays season labels
-    me_inter = _make_interaction(user, command_name="me")
-    await bot.handle_my_requests_command(me_inter)
-    me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
-    me_text = me_embed.fields[0].value or ""
-    assert "Severance (Season 2)" in me_text
-    assert "Severance (Future Seasons)" in me_text
+    # /library displays season labels
+    lib_inter = _make_interaction(user, command_name="library")
+    await bot.handle_library_command(lib_inter)
+    lib_embed: discord.Embed = lib_inter.followup.send.await_args.kwargs["embed"]
+    lib_text = lib_embed.description or ""
+    assert "Severance (Season 2)" in lib_text
+    assert "Severance (Future Seasons)" in lib_text
 
 
 async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seasons(

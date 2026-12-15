@@ -65,17 +65,17 @@ async def test_my_requests_and_admin_user_totals_commands(tmp_path: Path) -> Non
 
         # User queries own requests with status filter
         alice = _make_user(201, "alice")
-        me_inter = _make_interaction(alice)
-        await bot.handle_my_requests_command(me_inter, status="downloading")
-        embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
-        assert "Severance" in (embed.fields[0].value or "")
-        assert "Inception" not in (embed.fields[0].value or "")
+        lib_inter = _make_interaction(alice)
+        await bot.handle_library_command(lib_inter, status="downloading")
+        embed: discord.Embed = lib_inter.followup.send.await_args.kwargs["embed"]
+        assert "Severance" in (embed.description or "")
+        assert "Inception" not in (embed.description or "")
         assert "2/5 requests" in (embed.footer.text or "")
         assert "32.0/100.0 GB" in (embed.footer.text or "")
 
         # Invalid status filter gives helpful message
         bad_inter = _make_interaction(alice)
-        await bot.handle_my_requests_command(bad_inter, status="nonsense")
+        await bot.handle_library_command(bad_inter, status="nonsense")
         assert (
             "Unknown status"
             in bad_inter.response.send_message.await_args.kwargs["content"]
@@ -114,8 +114,9 @@ async def test_my_requests_and_admin_user_totals_commands(tmp_path: Path) -> Non
         target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs[
             "embed"
         ]
-        assert "2 requests, 32.0 GB" in (target_embed.fields[0].value or "")
-        assert "Inception" in (target_embed.fields[1].value or "")
+        assert target_embed.fields == []
+        assert "2 requests, 32.0 GB" in (target_embed.description or "")
+        assert "Inception" in (target_embed.description or "")
     finally:
         await db.close()
 
@@ -172,7 +173,7 @@ async def test_max_requests_only_ignores_gb_and_formats_footer_without_denominat
         bot = ArrBot(cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
         me_inter = _make_interaction(user)
-        await bot.handle_my_requests_command(me_inter)
+        await bot.handle_library_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "7d quota: 2/2 requests • 525.0 GB"
 
@@ -231,7 +232,7 @@ async def test_max_gb_only_allows_many_requests_and_formats_footer_without_denom
         bot = ArrBot(cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
         me_inter = _make_interaction(user)
-        await bot.handle_my_requests_command(me_inter)
+        await bot.handle_library_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "7d quota: 5 requests • 50.0/50.0 GB"
 
@@ -272,7 +273,7 @@ async def test_both_limits_disabled_allows_all_and_formats_plain_totals(
         bot = ArrBot(cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
         me_inter = _make_interaction(user)
-        await bot.handle_my_requests_command(me_inter)
+        await bot.handle_library_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "Quota: 1 requests • 250.0 GB"
 
@@ -327,7 +328,7 @@ async def test_weighted_requests_commands_format_fractional_quotas(
         admin = _make_user(100, "admin_bob")
 
         me_inter = _make_interaction(alice)
-        await bot.handle_my_requests_command(me_inter)
+        await bot.handle_library_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "7d quota: 1.5/3 requests • 25.0/50.0 GB"
 
@@ -336,7 +337,9 @@ async def test_weighted_requests_commands_format_fractional_quotas(
         target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs[
             "embed"
         ]
-        assert target_embed.fields[0].value == "1.5 requests, 25.0 GB over 7d"
+        assert "**Rolling Window Usage:** 1.5 requests, 25.0 GB over 7d" in (
+            target_embed.description or ""
+        )
 
         all_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(all_inter, all_time=False)

@@ -381,19 +381,20 @@ async def test_window_disabled_counts_all_linked_requests_until_unlinked(
         bot = ArrBot(cfg, db=db, arr=arr)
 
         me_inter = _make_interaction(user)
-        await bot.handle_my_requests_command(me_inter)
+        await bot.handle_library_command(me_inter)
         me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
         assert me_embed.footer.text == "Quota: 1/2 requests • 15.0/50.0 GB"
-        assert "Deleted Movie" not in (me_embed.fields[0].value or "")
-        assert "Older Series" in (me_embed.fields[0].value or "")
+        assert "Deleted Movie" not in (me_embed.description or "")
+        assert "Older Series" in (me_embed.description or "")
 
         target_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(target_inter, target_user=user)
         target_embed: discord.Embed = target_inter.followup.send.await_args.kwargs[
             "embed"
         ]
-        assert target_embed.fields[0].name == "Active Quota Usage"
-        assert target_embed.fields[0].value == "1 request, 15.0 GB"
+        assert "**Active Quota Usage:** 1 request, 15.0 GB" in (
+            target_embed.description or ""
+        )
 
         all_inter = _make_interaction(admin)
         await bot.handle_admin_user_requests_command(all_inter, all_time=False)

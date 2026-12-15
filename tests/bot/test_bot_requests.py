@@ -100,11 +100,11 @@ async def test_request_movie_search_and_direct_submit(make_bot) -> None:
     assert edit_kwargs["view"] is None
     assert edit_kwargs["delete_after"] == REQUEST_DISMISS_AFTER_SECONDS
 
-    # Before downloading begins, /me labels the request as pending
-    me_inter = _make_interaction(user, command_name="me")
-    await bot.handle_my_requests_command(me_inter)
-    me_embed: discord.Embed = me_inter.followup.send.await_args.kwargs["embed"]
-    assert "`pending`" in (me_embed.fields[0].value or "")
+    # Before downloading begins, /library labels the request as pending
+    lib_inter = _make_interaction(user, command_name="library")
+    await bot.handle_library_command(lib_inter)
+    lib_embed: discord.Embed = lib_inter.followup.send.await_args.kwargs["embed"]
+    assert "`pending`" in (lib_embed.description or "")
 
 
 async def test_request_switching_options_updates_poster_before_submit(make_bot) -> None:
@@ -536,7 +536,7 @@ async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(
     await view.cancel_button.callback(fallback_inter)
     assert prompt_msg.delete.await_count == 2
 
-    # Stats commands (/me, /users) must remain manual-dismiss
+    # Stats commands (/library, /users) must remain manual-dismiss
     await db.create_request(
         user_id=201,
         username="alice",
@@ -546,12 +546,12 @@ async def test_request_cancel_and_timeout_dismiss_while_stats_stay_manual(
         status=RequestStatus.COMPLETED,
     )
 
-    me_inter = _make_interaction(user, command_name="me")
-    me_msg = SimpleNamespace(delete=AsyncMock())
-    me_inter.followup.send = AsyncMock(return_value=me_msg)
-    await bot.handle_my_requests_command(me_inter)
-    assert "delete_after" not in me_inter.followup.send.await_args.kwargs
-    me_msg.delete.assert_not_awaited()
+    lib_inter = _make_interaction(user, command_name="library")
+    lib_msg = SimpleNamespace(delete=AsyncMock())
+    lib_inter.followup.send = AsyncMock(return_value=lib_msg)
+    await bot.handle_library_command(lib_inter)
+    assert "delete_after" not in lib_inter.followup.send.await_args.kwargs
+    lib_msg.delete.assert_not_awaited()
 
     admin_inter = _make_interaction(_make_user(100, "admin_bob"), command_name="users")
     admin_msg = SimpleNamespace(delete=AsyncMock())
