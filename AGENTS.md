@@ -107,7 +107,8 @@ Notes:
 - `ArrBot(commands.Bot)` (`bot/__init__.py`, composed from `base.py`, `commands.py`, `requests.py`, `deletion.py`, `deletion_helpers.py`, `status.py`, `sync.py`, `reports.py`) wires together `Database`, `ArrService`, `QuotaService`, `ApprovalWorkflow`, and `DownloadPoller`. Accepts injected `db`, `arr`, `approval_dispatcher`, and `intents` for unit testing.
 - Registered slash commands:
   - `/request movie <name>`, `/request tv <name>`, `/request sync movie` (admin-only), `/request sync tv` (admin-only)
-  - `/delete movie <name>`, `/delete tv <name>` (services both downloaded media and pending requests; constrained to the caller's own requests for non-admins, while admins can delete/cancel any user's requests or unclaimed library items)
+  - `/remove movie <name>`, `/remove tv <name>` (available to all users and admins with identical scoping; removes/cancels the caller's own request and deletes from Radarr/Sonarr only if no other requests persist)
+  - `/delete movie <name>`, `/delete tv <name>` (admin-only; deletes a movie or TV series/season from the Radarr/Sonarr library regardless of active requests)
   - `/report movie <name> <issue>`, `/report tv <name> <issue>` (alerts `admin_channel_id` with admin mentions or falls back to admin DMs)
   - `/resolve <report_id> [note]` (admin-only; updates the alert embed and notifies the reporter via DM with `notification_channel_id` fallback)
   - `/status`
