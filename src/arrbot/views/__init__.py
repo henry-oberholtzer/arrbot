@@ -11,6 +11,7 @@ from arrbot.views.helpers import _truncate
 from arrbot.views.media_confirm import (
     DeleteConfirmView,
     MediaSelectView,
+    RemoveConfirmView,
     RequestConfirmView,
 )
 from arrbot.views.models import DeleteSeasonOption, DeleteTarget
@@ -20,6 +21,7 @@ __all__ = [
     "DeleteSeasonOption",
     "DeleteTarget",
     "MediaSelectView",
+    "RemoveConfirmView",
     "RequestConfirmView",
     "_truncate",
     "build_completion_embed",

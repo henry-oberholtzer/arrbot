@@ -21,7 +21,7 @@ class DeleteSeasonOption:
 
 @dataclass(frozen=True, slots=True)
 class DeleteTarget:
-    """Unified target for /delete covering downloaded library items and pending requests."""
+    """Unified target for /remove and /delete covering library items and pending requests."""
 
     media_type: str
     title: str

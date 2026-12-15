@@ -271,7 +271,36 @@ class RequestConfirmView(_MediaConfirmView[MediaSearchResult]):
 
 
 class DeleteConfirmView(_MediaConfirmView[LibraryItem | DeleteTarget]):
-    """Interactive preview view for deleting downloaded media or cancelling pending requests."""
+    """Interactive preview view for deleting or removing media and pending requests."""
+
+    def __init__(
+        self,
+        *,
+        requester_id: int,
+        items: Sequence[LibraryItem | DeleteTarget],
+        on_submit: Callable[
+            [discord.Interaction, LibraryItem | DeleteTarget, SeasonSelection | None],
+            Awaitable[None],
+        ],
+        confirm_label: str = "Delete",
+        placeholder: str = "Select another option...",
+        timeout: float = 120.0,
+    ) -> None:
+        super().__init__(
+            requester_id=requester_id,
+            items=items,
+            on_submit=on_submit,
+            season_options_builder=_build_delete_season_select_options,
+            confirm_label=confirm_label,
+            confirm_style=discord.ButtonStyle.danger,
+            placeholder=placeholder,
+            timeout=timeout,
+        )
+        self.delete_button = self.confirm_button
+
+
+class RemoveConfirmView(DeleteConfirmView):
+    """Interactive preview view for removing a user's request or cancelling pending items."""
 
     def __init__(
         self,
@@ -289,13 +318,11 @@ class DeleteConfirmView(_MediaConfirmView[LibraryItem | DeleteTarget]):
             requester_id=requester_id,
             items=items,
             on_submit=on_submit,
-            season_options_builder=_build_delete_season_select_options,
-            confirm_label="Delete",
-            confirm_style=discord.ButtonStyle.danger,
+            confirm_label="Remove",
             placeholder=placeholder,
             timeout=timeout,
         )
-        self.delete_button = self.confirm_button
+        self.remove_button = self.confirm_button
 
 
 class MediaSelectView(_MediaConfirmView[LibraryItem]):

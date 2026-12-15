@@ -45,24 +45,45 @@ def register_bot_commands(bot: Any) -> None:
     async def request_sync_movie(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="movie")
 
+    remove_group = app_commands.Group(
+        name="remove",
+        description="Remove your media request or cancel a pending request",
+    )
+
+    @remove_group.command(
+        name="tv",
+        description="Remove your request for a TV series/season or cancel a pending TV request",
+    )
+    @app_commands.describe(name="TV series title to search in your requests")
+    async def remove_tv(interaction: discord.Interaction, name: str) -> None:
+        await bot.handle_remove_command(interaction, media_type="tv", name=name)
+
+    @remove_group.command(
+        name="movie",
+        description="Remove your request for a movie or cancel a pending movie request",
+    )
+    @app_commands.describe(name="Movie title to search in your requests")
+    async def remove_movie(interaction: discord.Interaction, name: str) -> None:
+        await bot.handle_remove_command(interaction, media_type="movie", name=name)
+
     delete_group = app_commands.Group(
         name="delete",
-        description="Delete requested media or cancel pending requests",
+        description="Admin: delete media or a TV season from the library",
     )
 
     @delete_group.command(
         name="tv",
-        description="Delete a requested TV series/season or cancel a pending TV request",
+        description="Admin: delete a TV series or season from Sonarr",
     )
-    @app_commands.describe(name="TV series title to search in your requests")
+    @app_commands.describe(name="TV series title to search in the library")
     async def delete_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="tv", name=name)
 
     @delete_group.command(
         name="movie",
-        description="Delete a requested movie or cancel a pending movie request",
+        description="Admin: delete a movie from Radarr",
     )
-    @app_commands.describe(name="Movie title to search in your requests")
+    @app_commands.describe(name="Movie title to search in the library")
     async def delete_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="movie", name=name)
 
@@ -159,6 +180,7 @@ def register_bot_commands(bot: Any) -> None:
         await bot.handle_resolve_command(interaction, report_id=report_id, note=note)
 
     bot.tree.add_command(request_group)
+    bot.tree.add_command(remove_group)
     bot.tree.add_command(delete_group)
     bot.tree.add_command(report_group)
     bot.tree.add_command(resolve_command)
