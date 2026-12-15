@@ -58,7 +58,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     setup_logging(config.logging)
-    get_logger("cli").info("Starting arrbot using config=%s", config_path)
+    get_logger("cli").info(
+        "Starting arrbot v%s using config=%s", __version__, config_path
+    )
 
     bot = ArrBot(config)
     try:
