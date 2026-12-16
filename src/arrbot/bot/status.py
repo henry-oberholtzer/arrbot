@@ -186,6 +186,18 @@ class StatusCommandsMixin(ArrBotBase):
         ):
             await _send_interaction_message(interaction, embed=embed, ephemeral=True)
 
+    def _resolve_bot_display_name(self, interaction: discord.Interaction) -> str:
+        """Return the bot's display name in the current server, with user/default fallback."""
+        guild = getattr(interaction, "guild", None)
+        me = getattr(guild, "me", None) if guild is not None else None
+        for actor in (me, getattr(self, "user", None)):
+            if actor is None:
+                continue
+            name = getattr(actor, "display_name", None) or getattr(actor, "name", None)
+            if name:
+                return str(name)
+        return "arrbot"
+
     async def handle_help_command(self, interaction: discord.Interaction) -> None:
         """Display commands available to the caller, omitting admin commands for non-admins."""
         caller_is_admin = is_admin(interaction.user, self.config)
@@ -226,6 +238,7 @@ class StatusCommandsMixin(ArrBotBase):
         body = "\n\n".join(
             f"### {heading}\n" + "\n".join(lines) for heading, lines in sections
         )
-        content = f"## arrbot Commands\n{body}"
+        bot_name = self._resolve_bot_display_name(interaction)
+        content = f"## {bot_name} Commands\n{body}"
 
         await _send_interaction_message(interaction, content, ephemeral=True)

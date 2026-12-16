@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import PropertyMock, patch
+
 import discord
 
 from arrbot.db import (
@@ -85,6 +88,30 @@ async def test_help_command_omits_all_time_on_users_when_window_days_disabled(
     admin_section = content.split("### Administrative", maxsplit=1)[1]
     assert "- `/users [user]` —" in admin_section
     assert "all_time" not in admin_section
+
+
+async def test_help_command_uses_server_display_name_with_user_fallback(
+    make_bot,
+) -> None:
+    bot, _, _, _ = await make_bot()
+    regular_user = _make_user(201, "alice")
+    guild = SimpleNamespace(me=SimpleNamespace(display_name="CinemaBot"))
+
+    with patch.object(
+        type(bot),
+        "user",
+        new_callable=PropertyMock,
+        return_value=SimpleNamespace(display_name="AppBot"),
+    ):
+        guild_inter = _make_interaction(regular_user, command_name="help", guild=guild)
+        await bot.handle_help_command(guild_inter)
+        guild_content = guild_inter.response.send_message.await_args.kwargs["content"]
+        assert guild_content.startswith("## CinemaBot Commands\n")
+
+        dm_inter = _make_interaction(regular_user, command_name="help", guild=None)
+        await bot.handle_help_command(dm_inter)
+        dm_content = dm_inter.response.send_message.await_args.kwargs["content"]
+        assert dm_content.startswith("## AppBot Commands\n")
 
 
 async def test_library_excludes_deleted_cancelled_and_pending_deletion_but_shows_rejected(
