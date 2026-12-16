@@ -139,11 +139,14 @@ class RequestCommandsMixin(ArrBotBase):
             season_completed_in_arr = (
                 season_info is not None and season_info.is_completed
             )
+            season_present_in_arr = season_info is not None and (
+                season_info.is_completed or season_info.has_any_file
+            )
             completed_reqs = [
                 r for r in active_reqs if r.status == RequestStatus.COMPLETED
             ]
             if completed_reqs:
-                if season_completed_in_arr:
+                if season_present_in_arr:
                     return True, dup, active_reqs
                 await self.db.update_active_requests_status(
                     media_type=media_type,

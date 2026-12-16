@@ -381,6 +381,66 @@ async def test_tv_season_reconcile_cancel_and_quota_release_preserve_other_seaso
     )
 
 
+async def test_tv_season_pack_completed_request_with_partial_episodes_not_marked_deleted(
+    make_bot,
+) -> None:
+    bot, arr, db, _ = await make_bot(require_for_requests=False)
+    user = _make_user(201, "alice")
+    pack_req = await db.create_request(
+        user_id=201,
+        username="alice",
+        media_type="tv",
+        title="Severance",
+        external_id=371980,
+        arr_id=15,
+        size_gb=16.0,
+        status=RequestStatus.COMPLETED,
+        season_mode="season",
+        season_number=2,
+        first_episode_notified=True,
+    )
+    show = MediaSearchResult(
+        media_type="tv",
+        external_id=371980,
+        title="Severance",
+        year=2022,
+        overview="",
+        poster_url=None,
+        estimated_size_gb=16.0,
+        in_library=True,
+        arr_id=15,
+        raw={"tvdbId": 371980, "title": "Severance"},
+        seasons=(SeasonInfo(2, True, 10, 8, 10, 16.0),),
+    )
+    arr.check_duplicate.return_value = DuplicateCheckResult(
+        library_item=LibraryItem(
+            media_type="tv",
+            arr_id=15,
+            external_id=371980,
+            title="Severance",
+            year=2022,
+            size_on_disk_gb=16.0,
+            monitored=True,
+            has_file=True,
+            seasons=(SeasonInfo(2, True, 10, 8, 10, 16.0),),
+        )
+    )
+    inter = _make_interaction(user)
+    await bot._on_request_selected(
+        inter,
+        media_type="tv",
+        result=show,
+        season=SeasonSelection(season_number=2),
+    )
+    row = await db.get_request(pack_req.id)
+    assert row is not None
+    assert row.status == RequestStatus.COMPLETED
+    assert (
+        "already have an active request"
+        in inter.response.edit_message.await_args.kwargs["content"]
+    )
+
+
 async def test_future_seasons_request_rejected_for_ended_series(make_bot) -> None:
     bot, arr, db, _ = await make_bot(require_for_requests=False)
     user = _make_user(201, "alice")
