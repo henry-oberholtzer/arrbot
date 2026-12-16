@@ -140,6 +140,8 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
             tag_id = await self._ensure_tag(normalized, str(requester_id))
             merged_tags = list(dict.fromkeys([*_extract_tag_ids(payload), tag_id]))
 
+        quality_profile_id = await self._get_quality_profile_id(normalized)
+
         if normalized == "movie":
             if merged_tags is not None:
                 added = await self._call(
@@ -148,7 +150,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
                     lambda: client.movie.add(
                         payload,
                         root_dir=cfg.root_folder,
-                        quality_profile_id=cfg.quality_profile_id,
+                        quality_profile_id=quality_profile_id,
                         monitored=True,
                         search_for_movie=True,
                         tags=merged_tags,
@@ -161,7 +163,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
                     lambda: client.movie.add(
                         payload,
                         root_dir=cfg.root_folder,
-                        quality_profile_id=cfg.quality_profile_id,
+                        quality_profile_id=quality_profile_id,
                         monitored=True,
                         search_for_movie=True,
                     ),
@@ -173,7 +175,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
                 self._prepare_tv_payload_for_season(payload, season)
             if season is not None and season.future_seasons:
                 payload["rootFolderPath"] = cfg.root_folder
-                payload["qualityProfileId"] = cfg.quality_profile_id
+                payload["qualityProfileId"] = quality_profile_id
                 payload["languageProfileId"] = 1
                 payload["seasonFolder"] = True
                 payload["monitored"] = True
@@ -198,7 +200,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
                         "add_series",
                         lambda: client.series.add(
                             payload,
-                            quality_profile_id=cfg.quality_profile_id,
+                            quality_profile_id=quality_profile_id,
                             language_profile_id=1,
                             root_dir=cfg.root_folder,
                             monitored=True,
@@ -211,7 +213,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
                     "add_series",
                     lambda: client.series.add(
                         payload,
-                        quality_profile_id=cfg.quality_profile_id,
+                        quality_profile_id=quality_profile_id,
                         language_profile_id=1,
                         root_dir=cfg.root_folder,
                         monitored=True,

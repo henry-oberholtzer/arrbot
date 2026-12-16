@@ -16,13 +16,13 @@ def _test_config():
                 "url": "http://radarr.local:7878",
                 "api_key": "r-key",
                 "root_folder": "/movies",
-                "quality_profile_id": 4,
+                "quality_profile": "HD-1080p",
             },
             "sonarr": {
                 "url": "https://sonarr.local",
                 "api_key": "s-key",
                 "root_folder": "/tv",
-                "quality_profile_id": 7,
+                "quality_profile": 7,
             },
         }
     )
@@ -50,6 +50,14 @@ def _make_mock_radarr() -> SimpleNamespace:
         ),
         history=SimpleNamespace(
             get=AsyncMock(return_value={"records": []}),
+        ),
+        quality_profile=SimpleNamespace(
+            get=AsyncMock(
+                return_value=[
+                    {"id": 1, "name": "Any"},
+                    {"id": 4, "name": "HD-1080p"},
+                ]
+            ),
         ),
         __aexit__=AsyncMock(return_value=None),
     )
@@ -84,6 +92,14 @@ def _make_mock_sonarr() -> SimpleNamespace:
         ),
         history=SimpleNamespace(
             get=AsyncMock(return_value={"records": []}),
+        ),
+        quality_profile=SimpleNamespace(
+            get=AsyncMock(
+                return_value=[
+                    {"id": 1, "name": "Any"},
+                    {"id": 7, "name": "HD-1080p"},
+                ]
+            ),
         ),
         __aexit__=AsyncMock(return_value=None),
     )

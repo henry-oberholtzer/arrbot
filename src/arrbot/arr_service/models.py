@@ -23,6 +23,14 @@ class DuplicateMediaError(ArrServiceError):
 
 
 @dataclass(frozen=True, slots=True)
+class QualityProfile:
+    """Normalized Radarr or Sonarr quality profile."""
+
+    id: int
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
 class SeasonInfo:
     """Normalized Sonarr season metadata and episode statistics."""
 
