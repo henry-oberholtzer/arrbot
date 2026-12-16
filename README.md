@@ -1,38 +1,71 @@
 # arrbot
 
-Discord bot for requesting and managing media on your "arr" stack.
+A discord bot for requesting and managing media on [sonarr](https://github.com/sonarr/sonarr) and [radarr](https://github.com/radarr/radar).
+
+Set request limits, remove requests, approve or deny requests, share requests with friends - the works!
+
+This bot draws heavy inspiration from the [requestrr](https://github.com/thomst08/requestrr) project, and folds in
+several features inspired by [overseerr](https://github.com/sct/overseerr).
 
 # Features
 
-- Request TV series (Sonarr) and movies (Radarr):
+- Request movies & TV series on Sonar & Radarr
+- Channel notifications for completed downloads
+- Channel notifications for deleted items
+- Configurable approval requirements for requests and deletions
+- Media issue reporting to Admins
+- User request tracking & quotas
+    - Limit total GB and/or request count, with an optional rolling day window
+- Admins can view per-user request counts and GB totals
+- Delete items from Discord
+
+
+# Commands
+
+### For Server Members
+
+Send a request to Radarr or Sonarr, or request something already on there, adding it to your library of requests!
+```bash
+/request <tv|movie> <name>
 ```
-/request tv <name>
-/request movie <name>
+
+Remove your request, deleting the item if no active requests remain!
+```bash
+/remove <tv|movie> <name>
 ```
-- Remove your requested TV series/seasons (Sonarr) and movies (Radarr), or cancel pending requests (deletes from library only if no other requests remain):
+
+Report media issues to Admins!
+```bash
+/report <tv|movie> <name> <issue>
 ```
-/remove tv <name>
-/remove movie <name>
+
+View your library of requests & filter by status!
+```bash
+/library [status?]
 ```
-- Admin-only: delete a TV series/season (Sonarr) or movie (Radarr) directly from the library regardless of active requests:
+
+### For Admins
+
+View user request counts and GB totals.
+```bash
+/users [user?] [all_time?]
 ```
-/delete tv <name>
-/delete movie <name>
+
+Delete a movie, TV series or season, directly from the library, regardless of active requests.
+```bash
+/delete <tv|movie> <name>
 ```
-- Report library media issues to admins and resolve them:
-```
-/report tv <name> <issue>
-/report movie <name> <issue>
+
+Resolve a report.
+```bash
 /resolve <report_id> [note]
 ```
-- Notifications for completed downloads
-- Discord Admin Approval
-    - Require designated admin users or roles to approve actions
-    - Configurable approval requirements for requests and deletions
-- User request tracking & quotas
-    - Limit total GB and/or request count within a configurable rolling day window
-    - Users can inspect their own requests and remaining quota (`/library`)
-    - Admins can view per-user request counts and GB totals (`/users`)
+
+Sync Discord User IDs to Sonarr & Radarr, or items on Sonarr & Radarr, and load those items
+as requests into arrbot.
+```bash
+/sync <movie|tv>
+```
 
 # Installing and Configuring
 
@@ -120,7 +153,7 @@ uv run arrbot --config /path/to/config.toml
 
 You can run the pre-built `arrbot` image from GitHub Container Registry (`ghcr.io/henry-oberholtzer/arrbot:latest`) using Docker Compose with configuration and SQLite state persisted in an external `./config` directory.
 
-Create a `compose.yaml` (or use the repository's [docker-compose.yml](docker-compose.yml), which also includes commented `build: .` and external network options):
+Create a `compose.yaml` (or use the repository's [docker-compose.yml](docker-compose.yml):
 
 ```yaml
 services:
@@ -175,3 +208,13 @@ uv run poe lint-fix
 # Run lint, format check, and tests together
 uv run poe check
 ```
+
+## Thanks
+
+Thank you to the developers of [requestrr](https://github.com/thomst08/requestrr) and [overseerr](https://github.com/sct/overseerr) for the inspiration & great applications!
+
+Thank you the developers of [sonarr](https://github.com/sonarr/sonarr) and [radarr](https://github.com/radarr/radarr) & [discord.py](https://github.com/rapptz/discord.py) which this would not exist without.
+
+## AI Disclosure
+
+AI development tools were used in the creation of this application, but all code remains vetted by the maintainer of this repository.
