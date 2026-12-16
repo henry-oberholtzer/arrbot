@@ -80,6 +80,7 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
     bot.tree.copy_global_to = MagicMock()
     bot.tree.sync = AsyncMock(return_value=[])
     await bot.setup_hook()
+    bot.arr.resolve_quality_profiles.assert_awaited_once()
     bot.tree.copy_global_to.assert_called_once()
     bot.tree.sync.assert_awaited_once()
     assert bot.tree.sync.await_args.kwargs["guild"].id == 12345
@@ -173,6 +174,20 @@ async def test_setup_hook_rejects_mismatched_application_id(
     )
 
     with pytest.raises(DiscordConnectionError, match="does not match"):
+        await bot.setup_hook()
+
+
+async def test_setup_hook_propagates_quality_profile_resolution_error(
+    make_bot,
+) -> None:
+    bot, arr, _, _ = await make_bot(guild_id=999)
+    arr.resolve_quality_profiles.side_effect = ArrServiceError(
+        "radarr",
+        "resolve_quality_profile",
+        "Quality profile 'Missing' not found in radarr.",
+    )
+
+    with pytest.raises(ArrServiceError, match="not found in radarr"):
         await bot.setup_hook()
 
 

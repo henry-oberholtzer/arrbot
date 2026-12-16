@@ -93,5 +93,6 @@ def _make_mock_arr() -> SimpleNamespace:
         find_in_library=AsyncMock(return_value=None),
         delete_media=AsyncMock(),
         delete_series_season=AsyncMock(return_value=False),
+        resolve_quality_profiles=AsyncMock(return_value={}),
         close=AsyncMock(),
     )

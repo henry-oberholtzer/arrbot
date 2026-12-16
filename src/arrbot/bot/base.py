@@ -123,6 +123,7 @@ class ArrBotBase(commands.Bot):
             await self.http.get_bot_gateway()
 
         await self.db.initialize()
+        await self.arr.resolve_quality_profiles()
         await self.approvals.restore_pending_views()
         if self.config.discord.guild_id is not None:
             guild = discord.Object(id=self.config.discord.guild_id)

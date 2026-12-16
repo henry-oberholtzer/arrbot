@@ -132,5 +132,6 @@ def _make_mock_arr() -> SimpleNamespace:
         ),
         find_in_queue=AsyncMock(return_value=None),
         remove_from_queue=AsyncMock(),
+        resolve_quality_profiles=AsyncMock(return_value={}),
         close=AsyncMock(),
     )

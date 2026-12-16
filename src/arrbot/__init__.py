@@ -10,6 +10,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
+from arrbot.arr_service import ArrServiceError
 from arrbot.bot import ArrBot, DiscordConnectionError
 from arrbot.config import (
     ConfigError,
@@ -65,6 +66,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     bot = ArrBot(config)
     try:
         bot.run(config.discord.token, log_handler=None)
+    except ArrServiceError as exc:
+        print(f"Media service error: {exc}")
+        return 1
     except (
         DiscordConnectionError,
         discord.DiscordException,
