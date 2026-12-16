@@ -15,12 +15,12 @@ def register_bot_commands(bot: Any) -> None:
         description="Request TV shows or movies",
     )
 
-    @request_group.command(name="tv", description="Request a TV series on Sonarr")
+    @request_group.command(name="tv", description="Request a TV series")
     @app_commands.describe(name="TV series title to search for")
     async def request_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="tv", name=name)
 
-    @request_group.command(name="movie", description="Request a movie on Radarr")
+    @request_group.command(name="movie", description="Request a movie")
     @app_commands.describe(name="Movie title to search for")
     async def request_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="movie", name=name)
@@ -52,7 +52,7 @@ def register_bot_commands(bot: Any) -> None:
 
     @remove_group.command(
         name="tv",
-        description="Remove your request for a TV series/season or cancel a pending TV request",
+        description="Remove your request for a TV series/season or cancel a pending request",
     )
     @app_commands.describe(name="TV series title to search in your requests")
     async def remove_tv(interaction: discord.Interaction, name: str) -> None:
@@ -60,7 +60,7 @@ def register_bot_commands(bot: Any) -> None:
 
     @remove_group.command(
         name="movie",
-        description="Remove your request for a movie or cancel a pending movie request",
+        description="Remove your request for a movie or cancel a pending request",
     )
     @app_commands.describe(name="Movie title to search in your requests")
     async def remove_movie(interaction: discord.Interaction, name: str) -> None:
@@ -68,7 +68,7 @@ def register_bot_commands(bot: Any) -> None:
 
     delete_group = app_commands.Group(
         name="delete",
-        description="Admin: delete media or a TV season from the library",
+        description="Admin: delete a movie or a TV season from the library",
         default_permissions=discord.Permissions(administrator=True),
     )
 
@@ -142,7 +142,7 @@ def register_bot_commands(bot: Any) -> None:
     )
 
     @report_group.command(
-        name="movie", description="Report an issue with a movie in Radarr"
+        name="movie", description="Report an issue with a movie"
     )
     @app_commands.describe(
         name="Movie title to search in the library",
@@ -156,7 +156,7 @@ def register_bot_commands(bot: Any) -> None:
         )
 
     @report_group.command(
-        name="tv", description="Report an issue with a TV series in Sonarr"
+        name="tv", description="Report an issue with a TV series"
     )
     @app_commands.describe(
         name="TV series title to search in the library",

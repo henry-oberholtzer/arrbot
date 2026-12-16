@@ -190,48 +190,29 @@ class StatusCommandsMixin(ArrBotBase):
         """Display commands available to the caller, omitting admin commands for non-admins."""
         caller_is_admin = is_admin(interaction.user, self.config)
 
-        request_lines = [
-            "- `/request movie <name>` — Search Radarr and request a movie",
-            "- `/request tv <name>` — Search Sonarr and request a TV series",
+        library_lines = [
+            "- `/request <movie|tv> <name>` — Request a movie or TV season, or add a request to an existing one",
+            "- `/remove <movie|tv> <name>` — Remove your request for a movie or cancel a pending request",
+            "- `/report <movie|tv> <name> <issue>` — Report an issue with a movie or TV season.",
         ]
-
-        remove_note = (
-            " *(downloaded media requires admin approval)*"
-            if self.config.approvals.require_for_deletions and not caller_is_admin
-            else ""
-        )
-        remove_lines = [
-            f"- `/remove movie <name>` — Remove your request for a movie or cancel a pending request{remove_note}",
-            f"- `/remove tv <name>` — Remove your request for a TV show/season or cancel a pending request{remove_note}",
-        ]
-
-        report_lines = [
-            "- `/report movie <name> <issue>` — Report an issue with a movie in Radarr",
-            "- `/report tv <name> <issue>` — Report an issue with a TV series in Sonarr",
-        ]
-
         info_lines = [
             "- `/library [status]` — View your tracked requests and remaining quota",
             "- `/help` — Show this help message",
         ]
 
         sections: list[tuple[str, list[str]]] = [
-            ("Requests", request_lines),
-            ("Library Management", remove_lines),
-            ("Reports", report_lines),
-            ("Status & Info", info_lines),
+            ("Library Management", library_lines),
+            ("Info", info_lines),
         ]
 
         if caller_is_admin:
             sections.append(
                 (
-                    "Admin Commands",
+                    "Administrative",
                     [
                         "- `/users [user] [all_time]` — View per-user request counts and GB totals",
-                        "- `/sync movie` — Sync Radarr tags with tracked requests & mark unclaimed",
-                        "- `/sync tv` — Sync Sonarr tags with tracked requests & mark unclaimed",
-                        "- `/delete movie <name>` — Completely delete a movie from Radarr regardless of active requests",
-                        "- `/delete tv <name>` — Delete a TV series or season from Sonarr regardless of active requests",
+                        "- `/sync <movie|tv>` — Sync Radarr (movie) or Sonarr (tv) tags with tracked requests & mark unclaimed",
+                        "- `/delete <movie|tv> <name>` — Completely delete a movie from Radarr or TV season from Sonarr, regardless of active requests",
                         "- `/resolve <report_id> [note]` — Resolve an open media issue report",
                     ],
                 )
@@ -242,7 +223,6 @@ class StatusCommandsMixin(ArrBotBase):
         )
         content = (
             "## arrbot Commands\n"
-            "Here are the slash commands available to you:\n\n"
             f"{body}"
         )
 

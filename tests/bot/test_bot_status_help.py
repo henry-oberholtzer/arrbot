@@ -31,28 +31,18 @@ async def test_help_command_hides_admin_commands_for_non_admins(make_bot) -> Non
     assert len(content) <= 2000
 
     assert "## arrbot Commands" in content
-    assert "### Requests" in content
     assert "### Library Management" in content
-    assert "### Reports" in content
-    assert "### Status & Info" in content
-    assert "### Admin Commands" not in content
-    assert "- `/request movie <name>`" in content
-    assert "- `/request tv <name>`" in content
-    assert "/request remove" not in content
-    assert "<#8888>" not in content
-    assert "- `/remove movie <name>`" in content
-    assert "- `/remove tv <name>`" in content
-    assert "/delete" not in content
-    assert "- `/report movie <name> <issue>`" in content
-    assert "- `/report tv <name> <issue>`" in content
-    assert "downloaded media requires admin approval" in content
+    assert "- `/request <movie|tv> <name>`" in content
+    assert "- `/remove <movie|tv> <name>`" in content
+    assert "- `/report <movie|tv> <name> <issue>`" in content
+    assert "### Info" in content
     assert "- `/library [status]`" in content
     assert "- `/help`" in content
-    assert "/me" not in content
-    assert "/status" not in content
-    assert "/users" not in content
-    assert "/sync" not in content
-    assert "/resolve" not in content
+    assert "### Administrative" not in content
+    assert "/users [user] [all_time]" not in content
+    assert "/sync <movie|tv>" not in content
+    assert "/delete <movie|tv> <name>" not in content
+    assert "/resolve <report_id> [note]" not in content
 
 
 async def test_help_command_shows_admin_commands_for_admin_user_and_role(
@@ -74,15 +64,12 @@ async def test_help_command_shows_admin_commands_for_admin_user_and_role(
         assert isinstance(content, str)
         assert len(content) <= 2000
 
-        assert "### Admin Commands" in content
-        admin_section = content.split("### Admin Commands", maxsplit=1)[1]
+        assert "### Administrative" in content
+        admin_section = content.split("### Administrative", maxsplit=1)[1]
         assert "- `/users [user] [all_time]`" in admin_section
-        assert "- `/sync movie`" in admin_section
-        assert "- `/sync tv`" in admin_section
-        assert "- `/delete movie <name>`" in admin_section
-        assert "- `/delete tv <name>`" in admin_section
-        assert "- `/resolve <report_id> [note]`" in admin_section
-        assert "requires admin approval" not in content
+        assert "/sync <movie|tv>" in admin_section
+        assert "/delete <movie|tv> <name>" in admin_section
+        assert "/resolve <report_id> [note]" in admin_section
 
 
 async def test_library_excludes_deleted_cancelled_and_pending_deletion_but_shows_rejected(
