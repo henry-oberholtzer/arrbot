@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -276,26 +277,52 @@ def _normalize_queue_item(media_type: str, raw: dict[str, Any]) -> QueueItem:
     )
 
 
+_SEASON_PACK_TITLE_RE = re.compile(
+    r"(?:^|[.\s_-])(?:S(\d{1,2})(?![.\s_-]?E\d)|Season[.\s_-]*(\d{1,2}))(?:$|[.\s_-])",
+    re.IGNORECASE,
+)
+
+
+def _extract_non_empty_str(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
 def _normalize_history_item(media_type: str, raw: dict[str, Any]) -> HistoryItem:
     nested_key = "movie" if media_type == "movie" else "series"
     arr_id_key = "movieId" if media_type == "movie" else "seriesId"
     nested = raw.get(nested_key) if isinstance(raw.get(nested_key), dict) else {}
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+
+    raw_release_type = _extract_non_empty_str(data.get("releaseType"))
+    release_type = raw_release_type.lower() if raw_release_type else None
+    download_id = _extract_non_empty_str(
+        raw.get("downloadId")
+    ) or _extract_non_empty_str(data.get("downloadId"))
+    source_title = _extract_non_empty_str(raw.get("sourceTitle"))
 
     season_number: int | None = None
     if media_type == "tv":
         ep = raw.get("episode")
         if isinstance(ep, dict):
             season_number = _extract_int(ep.get("seasonNumber"))
-        if season_number is None and isinstance(raw.get("data"), dict):
-            raw_sn = raw["data"].get("seasonNumber")
+        if season_number is None and data:
+            raw_sn = data.get("seasonNumber")
             if isinstance(raw_sn, str) and raw_sn.isdigit():
                 season_number = int(raw_sn)
             else:
                 season_number = _extract_int(raw_sn)
+        if season_number is None and release_type == "seasonpack" and source_title:
+            match = _SEASON_PACK_TITLE_RE.search(source_title)
+            if match:
+                sn_str = match.group(1) or match.group(2)
+                if sn_str is not None:
+                    season_number = int(sn_str)
 
-    title = (nested.get("title") if isinstance(nested, dict) else None) or raw.get(
-        "sourceTitle"
-    )
+    title = (nested.get("title") if isinstance(nested, dict) else None) or source_title
     arr_id = raw.get(arr_id_key)
     return HistoryItem(
         media_type=media_type,
@@ -305,6 +332,9 @@ def _normalize_history_item(media_type: str, raw: dict[str, Any]) -> HistoryItem
         event_type=str(raw.get("eventType") or "unknown"),
         date=str(raw["date"]) if raw.get("date") else None,
         season_number=season_number,
+        release_type=release_type,
+        download_id=download_id,
+        source_title=source_title,
     )
 
 

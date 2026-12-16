@@ -207,6 +207,9 @@ class HistoryItem:
     event_type: str
     date: str | None
     season_number: int | None = None
+    release_type: str | None = None
+    download_id: str | None = None
+    source_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

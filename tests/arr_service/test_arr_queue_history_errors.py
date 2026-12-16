@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -270,3 +272,60 @@ def test_is_deletable_library_item_and_deletable_seasons() -> None:
         has_file=True,
     )
     assert is_deletable_library_item(legacy_series) is True
+
+
+async def test_sonarr_history_normalizes_season_pack_and_uses_include_episode() -> None:
+    radarr = _make_mock_radarr()
+    sonarr = _make_mock_sonarr()
+    sonarr.handler = SimpleNamespace(
+        request=AsyncMock(
+            return_value={
+                "records": [
+                    {
+                        "id": 101,
+                        "seriesId": 15,
+                        "eventType": "grabbed",
+                        "date": "2026-12-10T10:00:00Z",
+                        "sourceTitle": "Severance.S02.1080p.WEB-DL-GRP",
+                        "downloadId": "HASH123",
+                        "data": {
+                            "releaseType": "SeasonPack",
+                            "downloadId": "HASH123",
+                        },
+                        "episode": {"seasonNumber": 2, "episodeNumber": 1},
+                    },
+                    {
+                        "id": 102,
+                        "seriesId": 15,
+                        "eventType": "grabbed",
+                        "date": "2026-12-10T11:00:00Z",
+                        "sourceTitle": "Severance.Season.3.Complete.1080p",
+                        "data": {
+                            "releaseType": "SeasonPack",
+                            "downloadId": "HASH456",
+                        },
+                    },
+                ]
+            }
+        )
+    )
+    service = ArrService(_test_config(), radarr_client=radarr, sonarr_client=sonarr)
+    items = await service.get_history("tv")
+    sonarr.handler.request.assert_awaited_once_with(
+        "history",
+        params={
+            "page": 1,
+            "pageSize": 50,
+            "sortKey": "date",
+            "sortDirection": "descending",
+            "includeEpisode": True,
+        },
+    )
+    assert len(items) == 2
+    assert items[0].season_number == 2
+    assert items[0].release_type == "seasonpack"
+    assert items[0].download_id == "HASH123"
+    assert items[0].source_title == "Severance.S02.1080p.WEB-DL-GRP"
+    assert items[1].season_number == 3
+    assert items[1].release_type == "seasonpack"
+    assert items[1].download_id == "HASH456"

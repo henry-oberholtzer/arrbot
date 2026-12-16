@@ -271,16 +271,33 @@ class LibraryMixin(ArrServiceBase):
         results: list[HistoryItem] = []
         for mtype in self._target_media_types(media_type):
             service, client, _ = self._service_meta(mtype)
-            payload = await self._call(
-                service,
-                "get_history",
-                lambda c=client: c.history.get(
-                    page=page,
-                    page_size=page_size,
-                    sort_key="date",
-                    sort_dir="descending",
-                ),
-            )
+            handler = getattr(client, "handler", None)
+            if mtype == "tv" and handler is not None and hasattr(handler, "request"):
+                payload = await self._call(
+                    service,
+                    "get_history",
+                    lambda h=handler: h.request(
+                        "history",
+                        params={
+                            "page": page,
+                            "pageSize": page_size,
+                            "sortKey": "date",
+                            "sortDirection": "descending",
+                            "includeEpisode": True,
+                        },
+                    ),
+                )
+            else:
+                payload = await self._call(
+                    service,
+                    "get_history",
+                    lambda c=client: c.history.get(
+                        page=page,
+                        page_size=page_size,
+                        sort_key="date",
+                        sort_dir="descending",
+                    ),
+                )
             records = payload.get("records") if isinstance(payload, dict) else []
             if not isinstance(records, list):
                 raise ArrServiceError(
