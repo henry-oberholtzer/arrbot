@@ -118,32 +118,43 @@ def register_bot_commands(bot: Any) -> None:
             interaction, status=status.value if status is not None else None
         )
 
-    @app_commands.command(
+    if bot.config.quotas.effective_window_days is not None:
+
+        @app_commands.describe(
+            user="Optional specific user to inspect",
+            all_time="Include all-time totals instead of only the rolling quota window",
+        )
+        async def _users_callback(
+            interaction: discord.Interaction,
+            user: discord.User | None = None,
+            all_time: bool = False,
+        ) -> None:
+            await bot.handle_admin_user_requests_command(
+                interaction, target_user=user, all_time=all_time
+            )
+
+    else:
+
+        @app_commands.describe(
+            user="Optional specific user to inspect",
+        )
+        async def _users_callback(
+            interaction: discord.Interaction,
+            user: discord.User | None = None,
+        ) -> None:
+            await bot.handle_admin_user_requests_command(interaction, target_user=user)
+
+    users_command = app_commands.command(
         name="users",
         description="Admin: view per-user request counts and GB totals",
-    )
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(
-        user="Optional specific user to inspect",
-        all_time="Include all-time totals instead of only the rolling quota window",
-    )
-    async def users_command(
-        interaction: discord.Interaction,
-        user: discord.User | None = None,
-        all_time: bool = False,
-    ) -> None:
-        await bot.handle_admin_user_requests_command(
-            interaction, target_user=user, all_time=all_time
-        )
+    )(app_commands.default_permissions(administrator=True)(_users_callback))
 
     report_group = app_commands.Group(
         name="report",
         description="Report an issue with a movie or TV series in the library",
     )
 
-    @report_group.command(
-        name="movie", description="Report an issue with a movie"
-    )
+    @report_group.command(name="movie", description="Report an issue with a movie")
     @app_commands.describe(
         name="Movie title to search in the library",
         issue="Description of the issue",
@@ -155,9 +166,7 @@ def register_bot_commands(bot: Any) -> None:
             interaction, media_type="movie", name=name, issue=issue
         )
 
-    @report_group.command(
-        name="tv", description="Report an issue with a TV series"
-    )
+    @report_group.command(name="tv", description="Report an issue with a TV series")
     @app_commands.describe(
         name="TV series title to search in the library",
         issue="Description of the issue",

@@ -72,6 +72,21 @@ async def test_help_command_shows_admin_commands_for_admin_user_and_role(
         assert "/resolve <report_id> [note]" in admin_section
 
 
+async def test_help_command_omits_all_time_on_users_when_window_days_disabled(
+    make_bot,
+) -> None:
+    bot, _, _, _ = await make_bot(window_days=-1)
+    admin = _make_user(100, "admin_user")
+    inter = _make_interaction(admin, command_name="help")
+
+    await bot.handle_help_command(inter)
+
+    content = inter.response.send_message.await_args.kwargs["content"]
+    admin_section = content.split("### Administrative", maxsplit=1)[1]
+    assert "- `/users [user]` —" in admin_section
+    assert "all_time" not in admin_section
+
+
 async def test_library_excludes_deleted_cancelled_and_pending_deletion_but_shows_rejected(
     make_bot,
 ) -> None:

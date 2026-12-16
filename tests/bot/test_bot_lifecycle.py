@@ -74,12 +74,31 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
         "failed",
     ]
 
+    users_cmd = top_level["users"]
+    assert [p.name for p in users_cmd.parameters] == ["user", "all_time"]  # type: ignore[attr-defined]
+
     bot.tree.copy_global_to = MagicMock()
     bot.tree.sync = AsyncMock(return_value=[])
     await bot.setup_hook()
     bot.tree.copy_global_to.assert_called_once()
     bot.tree.sync.assert_awaited_once()
     assert bot.tree.sync.await_args.kwargs["guild"].id == 12345
+
+
+async def test_users_command_omits_all_time_option_when_window_days_disabled(
+    make_bot,
+) -> None:
+    bot, _, _, _ = await make_bot(window_days=-1)
+    users_cmd = bot.tree.get_command("users")
+    assert users_cmd is not None
+    assert users_cmd.default_permissions == discord.Permissions(administrator=True)
+    assert [p.name for p in users_cmd.parameters] == ["user"]  # type: ignore[attr-defined]
+
+    admin = _make_user(100, "admin_user")
+    inter = _make_interaction(admin, command_name="users")
+    await users_cmd.callback(inter)  # type: ignore[attr-defined]
+    embed: discord.Embed = inter.followup.send.await_args.kwargs["embed"]
+    assert embed.title == "User Request Totals (All Time)"
 
 
 async def test_setup_hook_syncs_globally_when_no_guild_id(make_bot) -> None:

@@ -25,6 +25,7 @@ def _make_config(
     require_for_deletions: bool = False,
     max_requests: int | None = 5,
     max_gb: float | None = 50.0,
+    window_days: int = 7,
     weighted_requests: bool = False,
 ):
     data: dict = {
@@ -49,7 +50,7 @@ def _make_config(
             "require_for_deletions": require_for_deletions,
         },
         "quotas": {
-            "window_days": 7,
+            "window_days": window_days,
             "weighted_requests": weighted_requests,
         },
         "database": {"path": str(tmp_path / "bot_test.db")},

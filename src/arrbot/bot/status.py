@@ -206,11 +206,16 @@ class StatusCommandsMixin(ArrBotBase):
         ]
 
         if caller_is_admin:
+            users_cmd_help = (
+                "- `/users [user] [all_time]` — View per-user request counts and GB totals"
+                if self.config.quotas.effective_window_days is not None
+                else "- `/users [user]` — View per-user request counts and GB totals"
+            )
             sections.append(
                 (
                     "Administrative",
                     [
-                        "- `/users [user] [all_time]` — View per-user request counts and GB totals",
+                        users_cmd_help,
                         "- `/sync <movie|tv>` — Sync Radarr (movie) or Sonarr (tv) tags with tracked requests & mark unclaimed",
                         "- `/delete <movie|tv> <name>` — Completely delete a movie from Radarr or TV season from Sonarr, regardless of active requests",
                         "- `/resolve <report_id> [note]` — Resolve an open media issue report",
@@ -221,9 +226,6 @@ class StatusCommandsMixin(ArrBotBase):
         body = "\n\n".join(
             f"### {heading}\n" + "\n".join(lines) for heading, lines in sections
         )
-        content = (
-            "## arrbot Commands\n"
-            f"{body}"
-        )
+        content = f"## arrbot Commands\n{body}"
 
         await _send_interaction_message(interaction, content, ephemeral=True)
