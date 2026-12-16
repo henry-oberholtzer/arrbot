@@ -116,7 +116,7 @@ cp config.example.toml ~/.config/arrbot/config.toml
   - `url`: Base `http://` or `https://` URL for your Radarr/Sonarr instance.
   - `api_key`: API key from Radarr/Sonarr (**Settings -> General**).
   - `root_folder`: Root media folder path configured in Radarr/Sonarr (e.g. `"/movies"`, `"/tv"`).
-  - `quality_profile_id` *(optional, default `1`)*: Numeric quality profile ID to assign to new requests.
+  - `quality_profile` *(optional, default `"1"`)*: Quality profile name (or numeric ID fallback) to assign to new requests.
   - `timeout_seconds` *(optional, default `15.0`)*: API request timeout in seconds.
 - **`[approvals]`** *(optional)*:
   - `require_for_requests` *(default `false`)*: Require admin approval before adding requested media.

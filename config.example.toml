@@ -18,14 +18,16 @@ admin_role_ids = []
 url = "http://localhost:7878"
 api_key = "YOUR_RADARR_API_KEY"
 root_folder = "/movies"
-quality_profile_id = 1
+# Quality profile name (or numeric ID fallback) configured in Radarr
+quality_profile = "HD-1080p"
 timeout_seconds = 15.0
 
 [sonarr]
 url = "http://localhost:8989"
 api_key = "YOUR_SONARR_API_KEY"
 root_folder = "/tv"
-quality_profile_id = 1
+# Quality profile name (or numeric ID fallback) configured in Sonarr
+quality_profile = "HD-1080p"
 timeout_seconds = 15.0
 
 [approvals]

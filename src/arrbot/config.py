@@ -93,7 +93,7 @@ class ArrServiceConfig:
     url: str
     api_key: str
     root_folder: str
-    quality_profile_id: int = 1
+    quality_profile: str = "1"
     timeout_seconds: float = 15.0
 
 
@@ -277,16 +277,30 @@ def _parse_discord(table: dict[str, Any]) -> DiscordConfig:
     )
 
 
+def _parse_quality_profile(table: dict[str, Any], section: str) -> str:
+    if "quality_profile" not in table:
+        return "1"
+    raw = table["quality_profile"]
+    if isinstance(raw, bool):
+        raise ConfigError(
+            f"{section}.quality_profile must be a non-empty string or positive integer."
+        )
+    if isinstance(raw, int):
+        return str(_validate_positive_int(raw, f"{section}.quality_profile"))
+    if isinstance(raw, str):
+        return _validate_non_empty_str(raw, f"{section}.quality_profile")
+    raise ConfigError(
+        f"{section}.quality_profile must be a non-empty string or positive integer."
+    )
+
+
 def _parse_arr_service(table: dict[str, Any], section: str) -> ArrServiceConfig:
     if "url" not in table:
         raise ConfigError(f"Missing required config key: {section}.url")
     url = _validate_http_url(table["url"], f"{section}.url")
     api_key = _require_non_empty_str(table, section, "api_key")
     root_folder = _require_non_empty_str(table, section, "root_folder")
-    quality_profile_id = _optional_positive_int(
-        table, section, "quality_profile_id", default=1
-    )
-    assert quality_profile_id is not None
+    quality_profile = _parse_quality_profile(table, section)
 
     timeout_seconds = 15.0
     if "timeout_seconds" in table:
@@ -298,7 +312,7 @@ def _parse_arr_service(table: dict[str, Any], section: str) -> ArrServiceConfig:
         url=url,
         api_key=api_key,
         root_folder=root_folder,
-        quality_profile_id=quality_profile_id,
+        quality_profile=quality_profile,
         timeout_seconds=timeout_seconds,
     )
 
