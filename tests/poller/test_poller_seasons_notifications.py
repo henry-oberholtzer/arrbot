@@ -348,17 +348,25 @@ async def test_poll_once_tv_season_two_stage_notifications(tmp_path: Path) -> No
         )
         poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
-        # Poll 1: First episode downloaded -> notify once, keep active (DOWNLOADING)
+        # Poll 1: First episode downloaded -> notify once with poster embed, keep active (DOWNLOADING)
         assert await poller.poll_once() == 0
         channel.send.assert_awaited_once()
         first_msg = channel.send.await_args.args[0]
         assert "first episode" in first_msg.lower()
         assert "Season 2" in first_msg
         assert "<@201>" in first_msg
+        first_embed = channel.send.await_args.kwargs["embed"]
+        assert isinstance(first_embed, discord.Embed)
+        assert first_embed.title == "Severance (2022) — Season 2"
+        assert first_embed.url == "https://www.thetvdb.com/dereferrer/series/371980"
+        assert first_embed.footer.text == "First Episode Downloaded"
+        assert first_embed.color == discord.Color.blue()
+        assert first_embed.fields == []
         mid = await db.get_request(req.id)
         assert mid is not None
         assert mid.status == RequestStatus.DOWNLOADING
         assert mid.first_episode_notified is True
+        assert first_embed.timestamp == mid.updated_at
 
         # Poll 2: More episodes downloaded (5/10), still incomplete -> no duplicate alert
         arr.list_library.return_value = [
@@ -380,7 +388,7 @@ async def test_poll_once_tv_season_two_stage_notifications(tmp_path: Path) -> No
         assert await poller.poll_once() == 0
         assert channel.send.await_count == 1
 
-        # Poll 3: All 10/10 episodes gathered and queue empty -> COMPLETED + completion embed
+        # Poll 3: All 10/10 episodes gathered and queue empty -> COMPLETED without duplicate notification
         arr.get_queue.return_value = []
         arr.list_library.return_value = [
             LibraryItem(
@@ -399,9 +407,7 @@ async def test_poll_once_tv_season_two_stage_notifications(tmp_path: Path) -> No
             )
         ]
         assert await poller.poll_once() == 1
-        assert channel.send.await_count == 2
-        comp_embed = channel.send.await_args.kwargs["embed"]
-        assert comp_embed.title == "Severance (2022) — Season 2"
+        assert channel.send.await_count == 1
         done = await db.get_request(req.id)
         assert done is not None
         assert done.status == RequestStatus.COMPLETED
@@ -478,13 +484,17 @@ async def test_poll_once_future_seasons_ignores_old_seasons_and_completes_when_a
         assert await poller.poll_once() == 0
         channel.send.assert_awaited_once()
         assert "Season 3" in channel.send.await_args.args[0]
+        assert (
+            channel.send.await_args.kwargs["embed"].title
+            == "Severance (2022) — Season 3"
+        )
         mid = await db.get_request(req.id)
         assert mid is not None
         assert mid.first_episode_notified is True
         assert mid.tracked_season_number == 3
         assert mid.status == RequestStatus.PENDING
 
-        # Poll 3: All 8/8 episodes of Season 3 gathered -> COMPLETED
+        # Poll 3: All 8/8 episodes of Season 3 gathered -> COMPLETED without duplicate notification
         arr.list_library.return_value = [
             LibraryItem(
                 media_type="tv",
@@ -503,11 +513,7 @@ async def test_poll_once_future_seasons_ignores_old_seasons_and_completes_when_a
             )
         ]
         assert await poller.poll_once() == 1
-        assert channel.send.await_count == 2
-        assert (
-            channel.send.await_args.kwargs["embed"].title
-            == "Severance (2022) — Season 3"
-        )
+        assert channel.send.await_count == 1
         done = await db.get_request(req.id)
         assert done is not None
         assert done.status == RequestStatus.COMPLETED
@@ -569,18 +575,22 @@ async def test_poll_once_propagates_tv_season_milestones_across_users(
         )
         poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
 
-        # First episode imported (queue empty): APPROVED->DOWNLOADING, PENDING stays PENDING, both notified
+        # First episode imported (queue empty): APPROVED->DOWNLOADING, PENDING stays PENDING, both notified with embed
         assert await poller.poll_once() == 0
         channel.send.assert_awaited_once()
         first_msg = channel.send.await_args.args[0]
         assert "<@201>" in first_msg and "<@202>" in first_msg
+        assert (
+            channel.send.await_args.kwargs["embed"].title
+            == "Severance (2022) — Season 2"
+        )
         assert (await db.get_request(r_alice.id)).first_episode_notified is True  # type: ignore[union-attr]
         bob_mid = await db.get_request(r_bob.id)
         assert bob_mid is not None
         assert bob_mid.first_episode_notified is True
         assert bob_mid.status == RequestStatus.DOWNLOADING
 
-        # Season 2 completes -> both transition to COMPLETED with size_gb=20.0
+        # Season 2 completes -> both transition to COMPLETED with size_gb=20.0, no duplicate notification
         arr.list_library.return_value = [
             LibraryItem(
                 media_type="tv",
@@ -598,9 +608,351 @@ async def test_poll_once_propagates_tv_season_milestones_across_users(
             )
         ]
         assert await poller.poll_once() == 2
-        assert channel.send.await_count == 2
+        assert channel.send.await_count == 1
         for req_id in (r_alice.id, r_bob.id):
             row = await db.get_request(req_id)
             assert row is not None
             assert row.status == RequestStatus.COMPLETED
             assert row.size_gb == pytest.approx(20.0)
+
+
+async def test_poll_once_single_poll_full_season_sends_first_ep_embed_once_and_completes(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    async with Database(cfg.database.path) as db:
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.DOWNLOADING,
+            season_mode="season",
+            season_number=2,
+        )
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="tv",
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        size_on_disk_gb=20.0,
+                        monitored=True,
+                        has_file=True,
+                        poster_url=None,
+                        overview="",
+                        seasons=(SeasonInfo(2, True, 10, 10, 10, 20.0),),
+                    )
+                ]
+            ),
+            get_history=AsyncMock(return_value=[]),
+            search=AsyncMock(
+                return_value=[
+                    MediaSearchResult(
+                        media_type="tv",
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        overview="Divided memories.",
+                        poster_url="https://img/sev-search.jpg",
+                        estimated_size_gb=20.0,
+                        in_library=True,
+                        arr_id=15,
+                        raw={},
+                    )
+                ]
+            ),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        assert await poller.poll_once() == 1
+        channel.send.assert_awaited_once()
+        msg = channel.send.await_args.args[0]
+        embed = channel.send.await_args.kwargs["embed"]
+        assert "first episode" in msg.lower()
+        assert embed.title == "Severance (2022) — Season 2"
+        assert embed.image.url == "https://img/sev-search.jpg"
+        assert embed.description == "Divided memories."
+        assert embed.footer.text == "First Episode Downloaded"
+        done = await db.get_request(req.id)
+        assert done is not None
+        assert done.status == RequestStatus.COMPLETED
+        assert done.first_episode_notified is True
+        assert await poller.poll_once() == 0
+        channel.send.assert_awaited_once()
+
+
+async def test_poll_once_season_pack_marks_completed_with_partial_episode_count(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    async with Database(cfg.database.path) as db:
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.PENDING,
+            created_at=created_at,
+            season_mode="season",
+            season_number=2,
+        )
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+
+        # Poll 1: Season pack grabbed and still in queue with 0 files -> DOWNLOADING, not completed
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(
+                return_value=[
+                    QueueItem(
+                        media_type="tv",
+                        queue_id=1,
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance.S02.1080p.WEB-DL",
+                        status="downloading",
+                        tracked_download_status="ok",
+                        tracked_download_state="downloading",
+                        size_gb=18.0,
+                        sizeleft_gb=9.0,
+                        progress_percent=50.0,
+                        timeleft="00:05:00",
+                        season_number=2,
+                    )
+                ]
+            ),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="tv",
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        size_on_disk_gb=0.0,
+                        monitored=True,
+                        has_file=False,
+                        poster_url="https://img/sev.jpg",
+                        overview="Office mystery.",
+                        seasons=(SeasonInfo(2, True, 10, 0, 10, 0.0),),
+                    )
+                ]
+            ),
+            get_history=AsyncMock(
+                return_value=[
+                    HistoryItem(
+                        media_type="tv",
+                        history_id=1,
+                        arr_id=15,
+                        title="Severance",
+                        event_type="grabbed",
+                        date="2026-12-10T12:05:00Z",
+                        season_number=2,
+                        release_type="seasonpack",
+                        download_id="PACK1",
+                    )
+                ]
+            ),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        assert await poller.poll_once() == 0
+        channel.send.assert_not_awaited()
+        mid = await db.get_request(req.id)
+        assert mid is not None
+        assert mid.status == RequestStatus.DOWNLOADING
+
+        # Poll 2: Season pack finished & left queue with 8/10 episodes on disk -> COMPLETED + 1 embed
+        arr.get_queue.return_value = []
+        arr.list_library.return_value = [
+            LibraryItem(
+                media_type="tv",
+                arr_id=15,
+                external_id=371980,
+                title="Severance",
+                year=2022,
+                size_on_disk_gb=16.0,
+                monitored=True,
+                has_file=True,
+                poster_url="https://img/sev.jpg",
+                overview="Office mystery.",
+                seasons=(SeasonInfo(2, True, 10, 8, 10, 16.0),),
+            )
+        ]
+        assert await poller.poll_once() == 1
+        channel.send.assert_awaited_once()
+        embed = channel.send.await_args.kwargs["embed"]
+        assert embed.title == "Severance (2022) — Season 2"
+        assert embed.image.url == "https://img/sev.jpg"
+        assert embed.footer.text == "First Episode Downloaded"
+        done = await db.get_request(req.id)
+        assert done is not None
+        assert done.status == RequestStatus.COMPLETED
+        assert done.size_gb == pytest.approx(16.0)
+        assert done.first_episode_notified is True
+
+
+async def test_poll_once_failed_season_pack_does_not_mark_completed(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    async with Database(cfg.database.path) as db:
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.DOWNLOADING,
+            created_at=created_at,
+            season_mode="season",
+            season_number=2,
+            first_episode_notified=True,
+        )
+        channel = SimpleNamespace(id=8888, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel)
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="tv",
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        size_on_disk_gb=2.0,
+                        monitored=True,
+                        has_file=True,
+                        seasons=(SeasonInfo(2, True, 10, 1, 10, 2.0),),
+                    )
+                ]
+            ),
+            get_history=AsyncMock(
+                return_value=[
+                    HistoryItem(
+                        media_type="tv",
+                        history_id=1,
+                        arr_id=15,
+                        title="Severance",
+                        event_type="grabbed",
+                        date="2026-12-10T12:05:00Z",
+                        season_number=2,
+                        release_type="seasonpack",
+                        download_id="PACK_FAIL",
+                    ),
+                    HistoryItem(
+                        media_type="tv",
+                        history_id=2,
+                        arr_id=15,
+                        title="Severance",
+                        event_type="downloadFailed",
+                        date="2026-12-10T12:06:00Z",
+                        season_number=2,
+                        download_id="PACK_FAIL",
+                    ),
+                ]
+            ),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        assert await poller.poll_once() == 0
+        channel.send.assert_not_awaited()
+        row = await db.get_request(req.id)
+        assert row is not None
+        assert row.status == RequestStatus.DOWNLOADING
+
+
+async def test_poll_once_season_pack_linked_via_download_id_and_dm_fallback_embed(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, notification_channel_id=8888)
+    created_at = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    async with Database(cfg.database.path) as db:
+        req = await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="tv",
+            title="Severance",
+            external_id=371980,
+            arr_id=15,
+            status=RequestStatus.PENDING,
+            created_at=created_at,
+            season_mode="season",
+            season_number=2,
+            poster_url="https://img/sev-req.jpg",
+        )
+        channel = SimpleNamespace(
+            id=8888,
+            send=AsyncMock(side_effect=discord.HTTPException(AsyncMock(), "err")),
+        )
+        user = SimpleNamespace(id=201, send=AsyncMock())
+        bot = _make_bot_stub(channel=channel, user=user)
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(
+                return_value=[
+                    LibraryItem(
+                        media_type="tv",
+                        arr_id=15,
+                        external_id=371980,
+                        title="Severance",
+                        year=2022,
+                        size_on_disk_gb=14.0,
+                        monitored=True,
+                        has_file=True,
+                        overview="Office mystery.",
+                        seasons=(SeasonInfo(2, True, 10, 7, 10, 14.0),),
+                    )
+                ]
+            ),
+            get_history=AsyncMock(
+                return_value=[
+                    HistoryItem(
+                        media_type="tv",
+                        history_id=1,
+                        arr_id=15,
+                        title="Severance",
+                        event_type="grabbed",
+                        date="2026-12-10T12:02:00Z",
+                        season_number=None,
+                        release_type="seasonpack",
+                        download_id="PACK_LINK",
+                    ),
+                    HistoryItem(
+                        media_type="tv",
+                        history_id=2,
+                        arr_id=15,
+                        title="Severance",
+                        event_type="downloadFolderImported",
+                        date="2026-12-10T12:10:00Z",
+                        season_number=2,
+                        download_id="PACK_LINK",
+                    ),
+                ]
+            ),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+
+        assert await poller.poll_once() == 1
+        channel.send.assert_awaited_once()
+        user.send.assert_awaited_once()
+        dm_embed = user.send.await_args.kwargs["embed"]
+        assert dm_embed.image.url == "https://img/sev-req.jpg"
+        assert dm_embed.footer.text == "First Episode Downloaded"
+        row = await db.get_request(req.id)
+        assert row is not None
+        assert row.status == RequestStatus.COMPLETED

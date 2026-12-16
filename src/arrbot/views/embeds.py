@@ -89,6 +89,70 @@ def build_media_preview_embed(
     return embed
 
 
+def _build_download_embed(
+    *,
+    title: str,
+    media_type: str,
+    external_id: int | None = None,
+    year: int | None = None,
+    season_label: str | None = None,
+    description: str | None = None,
+    poster_url: str | None = None,
+    timestamp: datetime | None = None,
+    color: discord.Color,
+    footer_text: str,
+) -> discord.Embed:
+    """Build a download notification embed with poster, overview, and external link."""
+    year_suffix = f" ({year})" if year else ""
+    season_suffix = f" — {season_label}" if season_label else ""
+    embed_title = _truncate(f"{title}{year_suffix}{season_suffix}", 256)
+    embed_description = _truncate_description(description)
+    if timestamp is None:
+        resolved_timestamp = datetime.now(UTC)
+    elif timestamp.tzinfo is None:
+        resolved_timestamp = timestamp.replace(tzinfo=UTC)
+    else:
+        resolved_timestamp = timestamp.astimezone(UTC)
+
+    embed = discord.Embed(
+        title=embed_title,
+        url=build_external_media_url(media_type, external_id),
+        description=embed_description,
+        color=color,
+        timestamp=resolved_timestamp,
+    )
+    embed.set_footer(text=footer_text)
+    if is_http_url(poster_url):
+        embed.set_image(url=poster_url)
+    return embed
+
+
+def build_first_episode_embed(
+    *,
+    title: str,
+    media_type: str,
+    external_id: int | None = None,
+    year: int | None = None,
+    season_label: str | None = None,
+    description: str | None = None,
+    poster_url: str | None = None,
+    downloaded_at: datetime | None = None,
+) -> discord.Embed:
+    """Build an embed notifying requester(s) that the first episode finished downloading."""
+    return _build_download_embed(
+        title=title,
+        media_type=media_type,
+        external_id=external_id,
+        year=year,
+        season_label=season_label,
+        description=description,
+        poster_url=poster_url,
+        timestamp=downloaded_at,
+        color=discord.Color.blue(),
+        footer_text="First Episode Downloaded",
+    )
+
+
 def build_completion_embed(
     *,
     title: str,
@@ -101,28 +165,18 @@ def build_completion_embed(
     completed_at: datetime | None = None,
 ) -> discord.Embed:
     """Build an embed notifying requester(s) that their requested media finished downloading."""
-    year_suffix = f" ({year})" if year else ""
-    season_suffix = f" — {season_label}" if season_label else ""
-    embed_title = _truncate(f"{title}{year_suffix}{season_suffix}", 256)
-    embed_description = _truncate_description(description)
-    if completed_at is None:
-        resolved_timestamp = datetime.now(UTC)
-    elif completed_at.tzinfo is None:
-        resolved_timestamp = completed_at.replace(tzinfo=UTC)
-    else:
-        resolved_timestamp = completed_at.astimezone(UTC)
-
-    embed = discord.Embed(
-        title=embed_title,
-        url=build_external_media_url(media_type, external_id),
-        description=embed_description,
+    return _build_download_embed(
+        title=title,
+        media_type=media_type,
+        external_id=external_id,
+        year=year,
+        season_label=season_label,
+        description=description,
+        poster_url=poster_url,
+        timestamp=completed_at,
         color=discord.Color.green(),
-        timestamp=resolved_timestamp,
+        footer_text="Completed",
     )
-    embed.set_footer(text="Completed")
-    if is_http_url(poster_url):
-        embed.set_image(url=poster_url)
-    return embed
 
 
 def build_report_embed(

@@ -23,6 +23,7 @@ from arrbot.poller.helpers import (
     ACTIVE_POLL_STATUSES,
     ServiceSnapshot,
     has_imported_season_history,
+    has_season_pack_history,
     is_in_queue,
     parse_history_dt,
     resolve_future_season,
@@ -96,8 +97,10 @@ class DownloadPoller:
         try:
             queue_items = await self.arr.get_queue(media_type, include_completed=False)
             library_items = await self.arr.list_library(media_type)
-            history_items = await self.arr.get_history(
-                media_type, event_type="downloadFolderImported"
+            history_items = await (
+                self.arr.get_history(media_type, event_type="downloadFolderImported")
+                if media_type == "movie"
+                else self.arr.get_history(media_type)
             )
         except ArrServiceError as exc:
             log_api_error(
@@ -122,7 +125,9 @@ class DownloadPoller:
             item.external_id: item for item in library_items if item.external_id > 0
         }
         imported_arr_ids: set[int] = {
-            h.arr_id for h in history_items if h.arr_id is not None
+            h.arr_id
+            for h in history_items
+            if h.arr_id is not None and h.event_type == "downloadFolderImported"
         }
         return ServiceSnapshot(
             queue_items=queue_items,
@@ -253,7 +258,6 @@ class DownloadPoller:
         lib_item: LibraryItem | None,
         resolved_arr_id: int | None,
         processed_ids: set[int],
-        completed_groups: dict[GroupKey, list[NotificationEntry]],
         first_ep_groups: dict[GroupKey, list[NotificationEntry]],
     ) -> int:
         """Evaluate one season-scoped TV request; returns 1 if completed else 0."""
@@ -292,9 +296,43 @@ class DownloadPoller:
         )
         future_season = target_season if req.season_mode == "future" else None
 
-        if season_info is not None and season_info.is_completed and not in_queue:
+        has_first_ep = (
+            season_info is not None and season_info.has_any_file
+        ) or self._has_imported_season_history(
+            req,
+            resolved_arr_id=resolved_arr_id,
+            target_season=target_season,
+            history_items=snapshot.history_items,
+        )
+        is_season_pack_completed = has_first_ep and has_season_pack_history(
+            req,
+            resolved_arr_id=resolved_arr_id,
+            target_season=target_season,
+            history_items=snapshot.history_items,
+        )
+        is_season_completed = not in_queue and (
+            (season_info is not None and season_info.is_completed)
+            or is_season_pack_completed
+        )
+
+        if is_season_completed:
+            # Flush any unnotified requesters into first_ep_groups before marking COMPLETED,
+            # so single-poll full-season/pack imports still send one poster alert.
+            unnotified_reqs = await self._propagate_first_episode(
+                req,
+                in_queue=False,
+                resolved_arr_id=resolved_arr_id,
+                target_season=target_season,
+            )
+            for u_req in unnotified_reqs:
+                first_ep_groups.setdefault(group_key, []).append(
+                    (u_req, lib_item, season_label)
+                )
+
             updated_size = (
-                season_info.size_on_disk_gb if season_info.size_on_disk_gb > 0 else None
+                season_info.size_on_disk_gb
+                if season_info is not None and season_info.size_on_disk_gb > 0
+                else None
             )
             updated_reqs = await self.db.propagate_item_update(
                 media_type=req.media_type,
@@ -313,19 +351,8 @@ class DownloadPoller:
             for u_req in updated_reqs:
                 self._notified_request_ids.add(u_req.id)
                 processed_ids.add(u_req.id)
-                completed_groups.setdefault(group_key, []).append(
-                    (u_req, lib_item, season_label)
-                )
             return len(updated_reqs)
 
-        has_first_ep = (
-            season_info is not None and season_info.has_any_file
-        ) or self._has_imported_season_history(
-            req,
-            resolved_arr_id=resolved_arr_id,
-            target_season=target_season,
-            history_items=snapshot.history_items,
-        )
         if has_first_ep and not req.first_episode_notified:
             updated_reqs = await self._propagate_first_episode(
                 req,
@@ -475,7 +502,6 @@ class DownloadPoller:
                         lib_item=lib_item,
                         resolved_arr_id=resolved_arr_id,
                         processed_ids=processed_ids,
-                        completed_groups=completed_groups,
                         first_ep_groups=first_ep_groups,
                     )
                 else:
@@ -491,6 +517,7 @@ class DownloadPoller:
             await send_first_episode_notifications(
                 bot=self.bot,
                 config=self.config,
+                arr=self.arr,
                 log=self._log,
                 groups=first_ep_groups,
             )

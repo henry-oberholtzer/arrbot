@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from datetime import datetime
+from typing import TYPE_CHECKING, Protocol
+
+import discord
 
 from arrbot.arr_service import ArrService, LibraryItem
 from arrbot.config import AppConfig
 from arrbot.db import MediaRequest
 from arrbot.discord_notify import notify_users
 from arrbot.poller.helpers import resolve_media_metadata
-from arrbot.views import build_completion_embed
+from arrbot.views import build_completion_embed, build_first_episode_embed
 
 if TYPE_CHECKING:
     from discord.ext import commands
@@ -19,48 +23,33 @@ NotificationEntry = tuple[MediaRequest, LibraryItem | None, str | None]
 GroupKey = tuple[str, int | str, str | None, int | None]
 
 
-async def send_first_episode_notifications(
-    *,
-    bot: commands.Bot,
-    config: AppConfig,
-    log: logging.Logger,
-    groups: dict[GroupKey, list[NotificationEntry]],
-) -> None:
-    """Send combined first-episode download alerts for TV season request groups."""
-    for group in groups.values():
-        group.sort(key=lambda entry: (entry[0].created_at, entry[0].id))
-        primary_req, _, season_label = group[0]
-        user_ids = [r.user_id for r, _, _ in group]
-        season_part = f" ({season_label})" if season_label else ""
-        message = (
-            f"The first episode of **{primary_req.title}**{season_part} "
-            f"has finished downloading!"
-        )
-        await notify_users(
-            bot,
-            config,
-            user_ids,
-            message,
-            prefer_channel=True,
-        )
-        log.info(
-            "First episode downloaded request_ids=%s user_ids=%s title=%r season=%r",
-            [r.id for r, _, _ in group],
-            list(dict.fromkeys(user_ids)),
-            primary_req.title,
-            season_label,
-        )
+class _DownloadEmbedBuilder(Protocol):
+    def __call__(
+        self,
+        *,
+        title: str,
+        media_type: str,
+        external_id: int | None,
+        year: int | None,
+        season_label: str | None,
+        description: str | None,
+        poster_url: str | None,
+        timestamp: datetime | None,
+    ) -> discord.Embed: ...
 
 
-async def send_completion_notifications(
+async def _send_grouped_notifications(
     *,
     bot: commands.Bot,
     config: AppConfig,
     arr: ArrService,
     log: logging.Logger,
     groups: dict[GroupKey, list[NotificationEntry]],
+    build_message: Callable[[MediaRequest, str | None], str],
+    build_embed: _DownloadEmbedBuilder,
+    log_prefix: str,
 ) -> None:
-    """Send combined completion embeds and alerts for finished media requests."""
+    """Resolve metadata, build embeds, and dispatch grouped media alerts."""
     for group in groups.values():
         group.sort(key=lambda entry: (entry[0].created_at, entry[0].id))
         primary_req, primary_lib, season_label = group[0]
@@ -80,20 +69,10 @@ async def send_completion_notifications(
         poster_url, overview = await resolve_media_metadata(
             arr, [(r, lib) for r, lib, _ in group], primary_req
         )
-
-        media_label = "movie" if primary_req.media_type == "movie" else "TV series"
-        if season_label:
-            message = (
-                f"All episodes of the {media_label} **{primary_req.title}** "
-                f"({season_label}) have finished downloading!"
-            )
-        else:
-            message = (
-                f"The {media_label} **{primary_req.title}** has finished downloading!"
-            )
+        message = build_message(primary_req, season_label)
         request_ids = [r.id for r, _, _ in group]
         user_ids = [r.user_id for r, _, _ in group]
-        embed = build_completion_embed(
+        embed = build_embed(
             title=primary_req.title,
             media_type=primary_req.media_type,
             external_id=resolved_external_id,
@@ -101,7 +80,7 @@ async def send_completion_notifications(
             season_label=season_label,
             description=overview,
             poster_url=poster_url,
-            completed_at=primary_req.updated_at,
+            timestamp=primary_req.updated_at,
         )
         await notify_users(
             bot,
@@ -112,10 +91,117 @@ async def send_completion_notifications(
             prefer_channel=True,
         )
         log.info(
-            "Completed request_ids=%s user_ids=%s media_type=%s title=%r season=%r",
+            "%s request_ids=%s user_ids=%s media_type=%s title=%r season=%r",
+            log_prefix,
             request_ids,
             list(dict.fromkeys(user_ids)),
             primary_req.media_type,
             primary_req.title,
             season_label,
         )
+
+
+def _first_episode_message(primary_req: MediaRequest, season_label: str | None) -> str:
+    season_part = f" ({season_label})" if season_label else ""
+    return (
+        f"The first episode of **{primary_req.title}**{season_part} "
+        f"has finished downloading!"
+    )
+
+
+def _completion_message(primary_req: MediaRequest, season_label: str | None) -> str:
+    media_label = "movie" if primary_req.media_type == "movie" else "TV series"
+    if season_label:
+        return (
+            f"All episodes of the {media_label} **{primary_req.title}** "
+            f"({season_label}) have finished downloading!"
+        )
+    return f"The {media_label} **{primary_req.title}** has finished downloading!"
+
+
+def _build_first_episode_notification_embed(
+    *,
+    title: str,
+    media_type: str,
+    external_id: int | None,
+    year: int | None,
+    season_label: str | None,
+    description: str | None,
+    poster_url: str | None,
+    timestamp: datetime | None,
+) -> discord.Embed:
+    return build_first_episode_embed(
+        title=title,
+        media_type=media_type,
+        external_id=external_id,
+        year=year,
+        season_label=season_label,
+        description=description,
+        poster_url=poster_url,
+        downloaded_at=timestamp,
+    )
+
+
+def _build_completion_notification_embed(
+    *,
+    title: str,
+    media_type: str,
+    external_id: int | None,
+    year: int | None,
+    season_label: str | None,
+    description: str | None,
+    poster_url: str | None,
+    timestamp: datetime | None,
+) -> discord.Embed:
+    return build_completion_embed(
+        title=title,
+        media_type=media_type,
+        external_id=external_id,
+        year=year,
+        season_label=season_label,
+        description=description,
+        poster_url=poster_url,
+        completed_at=timestamp,
+    )
+
+
+async def send_first_episode_notifications(
+    *,
+    bot: commands.Bot,
+    config: AppConfig,
+    arr: ArrService,
+    log: logging.Logger,
+    groups: dict[GroupKey, list[NotificationEntry]],
+) -> None:
+    """Send combined first-episode embeds and alerts for TV season request groups."""
+    await _send_grouped_notifications(
+        bot=bot,
+        config=config,
+        arr=arr,
+        log=log,
+        groups=groups,
+        build_message=_first_episode_message,
+        build_embed=_build_first_episode_notification_embed,
+        log_prefix="First episode downloaded",
+    )
+
+
+async def send_completion_notifications(
+    *,
+    bot: commands.Bot,
+    config: AppConfig,
+    arr: ArrService,
+    log: logging.Logger,
+    groups: dict[GroupKey, list[NotificationEntry]],
+) -> None:
+    """Send combined completion embeds and alerts for finished media requests."""
+    await _send_grouped_notifications(
+        bot=bot,
+        config=config,
+        arr=arr,
+        log=log,
+        groups=groups,
+        build_message=_completion_message,
+        build_embed=_build_completion_notification_embed,
+        log_prefix="Completed",
+    )

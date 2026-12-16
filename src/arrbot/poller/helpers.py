@@ -111,7 +111,8 @@ def resolve_future_season(
     if resolved_arr_id is not None:
         for h in history_items:
             if (
-                h.arr_id == resolved_arr_id
+                h.event_type == "downloadFolderImported"
+                and h.arr_id == resolved_arr_id
                 and h.season_number is not None
                 and h.season_number >= 1
                 and (baseline is None or h.season_number > baseline)
@@ -134,10 +135,59 @@ def has_imported_season_history(
     if resolved_arr_id is None:
         return False
     for h in history_items:
-        if h.arr_id == resolved_arr_id and h.season_number == target_season:
+        if (
+            h.event_type == "downloadFolderImported"
+            and h.arr_id == resolved_arr_id
+            and h.season_number == target_season
+        ):
             h_dt = parse_history_dt(h.date)
             if h_dt is None or h_dt >= req.created_at:
                 return True
+    return False
+
+
+def has_season_pack_history(
+    req: MediaRequest,
+    *,
+    resolved_arr_id: int | None,
+    target_season: int,
+    history_items: list[HistoryItem],
+) -> bool:
+    """Return True if a non-failed SeasonPack grab/import exists for ``target_season``."""
+    if resolved_arr_id is None:
+        return False
+    failed_download_ids = {
+        h.download_id
+        for h in history_items
+        if h.arr_id == resolved_arr_id
+        and h.event_type == "downloadFailed"
+        and h.download_id
+    }
+    pack_download_ids = {
+        h.download_id
+        for h in history_items
+        if h.arr_id == resolved_arr_id
+        and (h.release_type or "").lower() == "seasonpack"
+        and h.download_id
+        and h.download_id not in failed_download_ids
+        and ((h_dt := parse_history_dt(h.date)) is None or h_dt >= req.created_at)
+    }
+    for h in history_items:
+        if h.arr_id != resolved_arr_id or h.season_number != target_season:
+            continue
+        if h.download_id and h.download_id in failed_download_ids:
+            continue
+        h_dt = parse_history_dt(h.date)
+        if h_dt is not None and h_dt < req.created_at:
+            continue
+        if (h.release_type or "").lower() == "seasonpack":
+            return True
+        if (
+            h.event_type == "downloadFolderImported"
+            and h.download_id
+            and h.download_id in pack_download_ids
+        ):
+            return True
     return False
 
 

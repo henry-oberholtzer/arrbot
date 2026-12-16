@@ -23,6 +23,7 @@ from arrbot.views import (
     RemoveConfirmView,
     RequestConfirmView,
     build_completion_embed,
+    build_first_episode_embed,
     build_media_preview_embed,
     build_report_embed,
 )
@@ -261,6 +262,39 @@ def test_build_completion_embed_includes_season_label_when_provided() -> None:
         season_label="Season 2",
     )
     assert embed.title == "Severance (2022) — Season 2"
+
+
+def test_build_first_episode_embed_formats_poster_overview_and_footer() -> None:
+    downloaded_at = datetime(2026, 12, 10, 22, 30, 0, tzinfo=UTC)
+    embed = build_first_episode_embed(
+        title="Severance",
+        media_type="tv",
+        external_id=371980,
+        year=2022,
+        season_label="Season 2",
+        description="  " + ("x" * 350),
+        poster_url="https://img/severance.jpg",
+        downloaded_at=downloaded_at,
+    )
+    assert embed.title == "Severance (2022) — Season 2"
+    assert embed.url == "https://www.thetvdb.com/dereferrer/series/371980"
+    assert embed.description == ("x" * 279) + "…"
+    assert embed.image.url == "https://img/severance.jpg"
+    assert embed.color == discord.Color.blue()
+    assert embed.footer.text == "First Episode Downloaded"
+    assert embed.timestamp == downloaded_at
+    assert embed.fields == []
+
+    no_poster = build_first_episode_embed(
+        title="Severance",
+        media_type="tv",
+        external_id=0,
+        poster_url="not-a-url",
+        description="   ",
+    )
+    assert no_poster.url is None
+    assert no_poster.image.url is None
+    assert no_poster.description is None
 
 
 def test_build_report_embed_open_and_resolved_states() -> None:

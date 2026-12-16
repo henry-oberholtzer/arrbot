@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from arrbot.views.embeds import (
     build_completion_embed,
+    build_first_episode_embed,
     build_media_preview_embed,
     build_report_embed,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "RequestConfirmView",
     "_truncate",
     "build_completion_embed",
+    "build_first_episode_embed",
     "build_media_preview_embed",
     "build_report_embed",
 ]
