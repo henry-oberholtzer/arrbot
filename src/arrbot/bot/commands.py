@@ -12,134 +12,104 @@ def register_bot_commands(bot: Any) -> None:
     """Register slash command groups, commands, and global error handler on ``bot.tree``."""
     radarr_label: str = bot.config.radarr.request_label
     sonarr_label: str = bot.config.sonarr.request_label
+    hints = bot.config.text.hint
+
+    def _hint(template: str) -> str:
+        return template.format(radarr_label=radarr_label, sonarr_label=sonarr_label)
 
     request_group = app_commands.Group(
         name="request",
-        description="Request TV shows or movies",
+        description=_hint(hints.request),
     )
 
     @request_group.command(
         name=sonarr_label,
-        description=(
-            "Request a TV series"
-            if sonarr_label == "tv"
-            else f"Request {sonarr_label} (TV series)"
-        ),
+        description=_hint(hints.request_tv),
     )
-    @app_commands.describe(name="TV series title to search for")
+    @app_commands.describe(name=_hint(hints.request_tv_name))
     async def request_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="tv", name=name)
 
     @request_group.command(
         name=radarr_label,
-        description=(
-            "Request a movie"
-            if radarr_label == "movie"
-            else f"Request {radarr_label} (movie)"
-        ),
+        description=_hint(hints.request_movie),
     )
-    @app_commands.describe(name="Movie title to search for")
+    @app_commands.describe(name=_hint(hints.request_movie_name))
     async def request_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="movie", name=name)
 
     sync_group = app_commands.Group(
         name="sync",
-        description="Admin: sync Radarr or Sonarr tags with tracked requests",
+        description=_hint(hints.sync),
         default_permissions=discord.Permissions(administrator=True),
     )
 
     @sync_group.command(
         name=sonarr_label,
-        description=(
-            "Admin: sync Sonarr series tags with tracked requests"
-            if sonarr_label == "tv"
-            else f"Admin: sync Sonarr ({sonarr_label}) tags with tracked requests"
-        ),
+        description=_hint(hints.sync_tv),
     )
     async def sync_tv(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="tv")
 
     @sync_group.command(
         name=radarr_label,
-        description=(
-            "Admin: sync Radarr movie tags with tracked requests"
-            if radarr_label == "movie"
-            else f"Admin: sync Radarr ({radarr_label}) tags with tracked requests"
-        ),
+        description=_hint(hints.sync_movie),
     )
     async def sync_movie(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="movie")
 
     remove_group = app_commands.Group(
         name="remove",
-        description="Remove your media request or cancel a pending request",
+        description=_hint(hints.remove),
     )
 
     @remove_group.command(
         name=sonarr_label,
-        description=(
-            "Remove your request for a TV series/season or cancel a pending request"
-            if sonarr_label == "tv"
-            else f"Remove your {sonarr_label} request or cancel a pending request"
-        ),
+        description=_hint(hints.remove_tv),
     )
-    @app_commands.describe(name="TV series title to search in your requests")
+    @app_commands.describe(name=_hint(hints.remove_tv_name))
     async def remove_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_remove_command(interaction, media_type="tv", name=name)
 
     @remove_group.command(
         name=radarr_label,
-        description=(
-            "Remove your request for a movie or cancel a pending request"
-            if radarr_label == "movie"
-            else f"Remove your {radarr_label} request or cancel a pending request"
-        ),
+        description=_hint(hints.remove_movie),
     )
-    @app_commands.describe(name="Movie title to search in your requests")
+    @app_commands.describe(name=_hint(hints.remove_movie_name))
     async def remove_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_remove_command(interaction, media_type="movie", name=name)
 
     delete_group = app_commands.Group(
         name="delete",
-        description="Admin: delete a movie or a TV season from the library",
+        description=_hint(hints.delete),
         default_permissions=discord.Permissions(administrator=True),
     )
 
     @delete_group.command(
         name=sonarr_label,
-        description=(
-            "Admin: delete a TV series or season from Sonarr"
-            if sonarr_label == "tv"
-            else f"Admin: delete {sonarr_label} from Sonarr"
-        ),
+        description=_hint(hints.delete_tv),
     )
-    @app_commands.describe(name="TV series title to search in the library")
+    @app_commands.describe(name=_hint(hints.delete_tv_name))
     async def delete_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="tv", name=name)
 
     @delete_group.command(
         name=radarr_label,
-        description=(
-            "Admin: delete a movie from Radarr"
-            if radarr_label == "movie"
-            else f"Admin: delete {radarr_label} from Radarr"
-        ),
+        description=_hint(hints.delete_movie),
     )
-    @app_commands.describe(name="Movie title to search in the library")
+    @app_commands.describe(name=_hint(hints.delete_movie_name))
     async def delete_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="movie", name=name)
 
-    @app_commands.command(
-        name="help", description="Show available commands and how to use them"
-    )
+    @app_commands.command(name="help", description=_hint(hints.help))
     async def help_command(interaction: discord.Interaction) -> None:
         await bot.handle_help_command(interaction)
 
     @app_commands.command(
         name="library",
-        description="View your requested library, statuses, and remaining quota",
+        description=_hint(hints.library),
     )
-    @app_commands.describe(status="Optional status filter")
+    @app_commands.describe(status=_hint(hints.library_status))
     @app_commands.choices(
         status=[
             app_commands.Choice(name="Pending Approval", value="pending_approval"),
@@ -162,8 +132,8 @@ def register_bot_commands(bot: Any) -> None:
     if bot.config.quotas.effective_window_days is not None:
 
         @app_commands.describe(
-            user="Optional specific user to inspect",
-            all_time="Include all-time totals instead of only the rolling quota window",
+            user=_hint(hints.users_user),
+            all_time=_hint(hints.users_all_time),
         )
         async def _users_callback(
             interaction: discord.Interaction,
@@ -177,7 +147,7 @@ def register_bot_commands(bot: Any) -> None:
     else:
 
         @app_commands.describe(
-            user="Optional specific user to inspect",
+            user=_hint(hints.users_user),
         )
         async def _users_callback(
             interaction: discord.Interaction,
@@ -187,25 +157,21 @@ def register_bot_commands(bot: Any) -> None:
 
     users_command = app_commands.command(
         name="users",
-        description="Admin: view per-user request counts and GB totals",
+        description=_hint(hints.users),
     )(app_commands.default_permissions(administrator=True)(_users_callback))
 
     report_group = app_commands.Group(
         name="report",
-        description="Report an issue with a movie or TV series in the library",
+        description=_hint(hints.report),
     )
 
     @report_group.command(
         name=radarr_label,
-        description=(
-            "Report an issue with a movie"
-            if radarr_label == "movie"
-            else f"Report an issue with {radarr_label} (movie)"
-        ),
+        description=_hint(hints.report_movie),
     )
     @app_commands.describe(
-        name="Movie title to search in the library",
-        issue="Description of the issue",
+        name=_hint(hints.report_movie_name),
+        issue=_hint(hints.report_movie_issue),
     )
     async def report_movie(
         interaction: discord.Interaction, name: str, issue: str
@@ -216,15 +182,11 @@ def register_bot_commands(bot: Any) -> None:
 
     @report_group.command(
         name=sonarr_label,
-        description=(
-            "Report an issue with a TV series"
-            if sonarr_label == "tv"
-            else f"Report an issue with {sonarr_label} (TV series)"
-        ),
+        description=_hint(hints.report_tv),
     )
     @app_commands.describe(
-        name="TV series title to search in the library",
-        issue="Description of the issue",
+        name=_hint(hints.report_tv_name),
+        issue=_hint(hints.report_tv_issue),
     )
     async def report_tv(
         interaction: discord.Interaction, name: str, issue: str
@@ -233,13 +195,11 @@ def register_bot_commands(bot: Any) -> None:
             interaction, media_type="tv", name=name, issue=issue
         )
 
-    @app_commands.command(
-        name="resolve", description="Admin: resolve an open media issue report"
-    )
+    @app_commands.command(name="resolve", description=_hint(hints.resolve))
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
-        report_id="Numeric ID of the report to resolve",
-        note="Optional resolution note to share with the reporter",
+        report_id=_hint(hints.resolve_report_id),
+        note=_hint(hints.resolve_note),
     )
     async def resolve_command(
         interaction: discord.Interaction, report_id: int, note: str | None = None

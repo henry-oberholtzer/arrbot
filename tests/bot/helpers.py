@@ -29,6 +29,7 @@ def _make_config(
     weighted_requests: bool = False,
     radarr_request_label: str | None = None,
     sonarr_request_label: str | None = None,
+    text: dict[str, Any] | None = None,
 ):
     data: dict = {
         "discord": {
@@ -71,6 +72,8 @@ def _make_config(
         data["radarr"]["request_label"] = radarr_request_label
     if sonarr_request_label is not None:
         data["sonarr"]["request_label"] = sonarr_request_label
+    if text is not None:
+        data["text"] = text
     return parse_config(data)
 
 

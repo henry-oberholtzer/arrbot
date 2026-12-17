@@ -204,36 +204,39 @@ class StatusCommandsMixin(ArrBotBase):
         movie_label = self.config.radarr.request_label
         tv_label = self.config.sonarr.request_label
         target_choices = f"<{movie_label}|{tv_label}>"
+        help_cfg = self.config.text.help
+        label_vars = {"radarr_label": movie_label, "sonarr_label": tv_label}
 
         library_lines = [
-            f"- `/request {target_choices} <name>` — Request a movie or TV season, or add a request to an existing one",
-            f"- `/remove {target_choices} <name>` — Remove your request for a movie or cancel a pending request",
-            f"- `/report {target_choices} <name> <issue>` — Report an issue with a movie or TV season.",
+            f"- `/request {target_choices} <name>` — {help_cfg.request.format(**label_vars)}",
+            f"- `/remove {target_choices} <name>` — {help_cfg.remove.format(**label_vars)}",
+            f"- `/report {target_choices} <name> <issue>` — {help_cfg.report.format(**label_vars)}",
         ]
         info_lines = [
-            "- `/library [status]` — View your tracked requests and remaining quota",
-            "- `/help` — Show this help message",
+            f"- `/library [status]` — {help_cfg.library.format(**label_vars)}",
+            f"- `/help` — {help_cfg.help.format(**label_vars)}",
         ]
 
         sections: list[tuple[str, list[str]]] = [
-            ("Library Management", library_lines),
-            ("Info", info_lines),
+            (help_cfg.library_section.format(**label_vars), library_lines),
+            (help_cfg.info_section.format(**label_vars), info_lines),
         ]
 
         if caller_is_admin:
+            users_desc = help_cfg.users.format(**label_vars)
             users_cmd_help = (
-                "- `/users [user] [all_time]` — View per-user request counts and GB totals"
+                f"- `/users [user] [all_time]` — {users_desc}"
                 if self.config.quotas.effective_window_days is not None
-                else "- `/users [user]` — View per-user request counts and GB totals"
+                else f"- `/users [user]` — {users_desc}"
             )
             sections.append(
                 (
-                    "Administrative",
+                    help_cfg.admin_section.format(**label_vars),
                     [
                         users_cmd_help,
-                        f"- `/sync {target_choices}` — Sync Radarr ({movie_label}) or Sonarr ({tv_label}) tags with tracked requests & mark unclaimed",
-                        f"- `/delete {target_choices} <name>` — Completely delete a movie from Radarr or TV season from Sonarr, regardless of active requests",
-                        "- `/resolve <report_id> [note]` — Resolve an open media issue report",
+                        f"- `/sync {target_choices}` — {help_cfg.sync.format(**label_vars)}",
+                        f"- `/delete {target_choices} <name>` — {help_cfg.delete.format(**label_vars)}",
+                        f"- `/resolve <report_id> [note]` — {help_cfg.resolve.format(**label_vars)}",
                     ],
                 )
             )
@@ -242,6 +245,7 @@ class StatusCommandsMixin(ArrBotBase):
             f"### {heading}\n" + "\n".join(lines) for heading, lines in sections
         )
         bot_name = self._resolve_bot_display_name(interaction)
-        content = f"## {bot_name} Commands\n{body}"
+        title = help_cfg.title.format(bot_name=bot_name, **label_vars)
+        content = f"{title}\n{body}"
 
         await _send_interaction_message(interaction, content, ephemeral=True)

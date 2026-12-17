@@ -116,6 +116,40 @@ async def test_help_command_reflects_configured_request_labels(make_bot) -> None
     assert "- `/delete <4k|hdtv> <name>`" in admin_section
 
 
+async def test_help_command_uses_text_help_overrides(make_bot) -> None:
+    bot, _, _, _ = await make_bot(
+        radarr_request_label="4k",
+        sonarr_request_label="hdtv",
+        text={
+            "help": {
+                "title": "## Custom {bot_name} ({radarr_label}/{sonarr_label})",
+                "library_section": "Media Requests",
+                "info_section": "Details",
+                "admin_section": "Staff",
+                "request": "Request {radarr_label} or {sonarr_label} (note: 4K requires approval)",
+                "library": "Check your queue and quota",
+                "sync": "Sync {radarr_label} & {sonarr_label} tags",
+            }
+        },
+    )
+
+    admin_user = _make_user(100, "admin_user")
+    inter = _make_interaction(admin_user, command_name="help")
+    await bot.handle_help_command(inter)
+
+    content = inter.response.send_message.await_args.kwargs["content"]
+    assert content.startswith("## Custom arrbot (4k/hdtv)\n")
+    assert "### Media Requests" in content
+    assert (
+        "- `/request <4k|hdtv> <name>` — Request 4k or hdtv (note: 4K requires approval)"
+        in content
+    )
+    assert "### Details" in content
+    assert "- `/library [status]` — Check your queue and quota" in content
+    assert "### Staff" in content
+    assert "- `/sync <4k|hdtv>` — Sync 4k & hdtv tags" in content
+
+
 async def test_help_command_uses_server_display_name_with_user_fallback(
     make_bot,
 ) -> None:

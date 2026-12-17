@@ -124,6 +124,34 @@ async def test_bot_uses_configured_request_labels_for_commands_and_dispatch(
     )
 
 
+async def test_bot_registers_text_hint_overrides(make_bot) -> None:
+    bot, _, _, _ = await make_bot(
+        radarr_request_label="4k",
+        sonarr_request_label="hdtv",
+        text={
+            "hint": {
+                "request": "Solicitar contenido",
+                "request_movie": "Pedir pelicula {radarr_label}",
+                "request_movie_name": "Nombre de la pelicula",
+                "library_status": "Filtrar por estado",
+            }
+        },
+    )
+
+    request_group = bot.tree.get_command("request")
+    assert request_group is not None
+    assert request_group.description == "Solicitar contenido"
+
+    movie_cmd = request_group.get_command("4k")  # type: ignore[attr-defined]
+    assert movie_cmd is not None
+    assert movie_cmd.description == "Pedir pelicula 4k"
+    assert movie_cmd.parameters[0].description == "Nombre de la pelicula"
+
+    library_cmd = bot.tree.get_command("library")
+    assert library_cmd is not None
+    assert library_cmd.parameters[0].description == "Filtrar por estado"  # type: ignore[attr-defined]
+
+
 async def test_users_command_omits_all_time_option_when_window_days_disabled(
     make_bot,
 ) -> None:
