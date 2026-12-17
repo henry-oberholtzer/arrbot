@@ -483,3 +483,45 @@ async def test_poll_once_propagates_downloading_and_completed_across_all_users_o
             assert row is not None
             assert row.status == RequestStatus.COMPLETED
             assert row.size_gb == pytest.approx(12.4)
+
+
+async def test_poll_once_skips_unconfigured_media_service(tmp_path: Path) -> None:
+    from arrbot.config import parse_config
+
+    cfg = parse_config(
+        {
+            "discord": {
+                "token": "discord-token",
+                "application_id": 1234567890,
+                "admin_user_ids": [100],
+            },
+            "sonarr": {
+                "url": "http://sonarr.local:8989",
+                "api_key": "s-key",
+                "root_folder": "/tv",
+            },
+            "database": {"path": str(tmp_path / "poller_single.db")},
+        }
+    )
+    async with Database(cfg.database.path) as db:
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Inception",
+            external_id=27205,
+            status=RequestStatus.PENDING,
+        )
+        bot = _make_bot_stub()
+        arr = SimpleNamespace(
+            get_queue=AsyncMock(return_value=[]),
+            list_library=AsyncMock(return_value=[]),
+            get_history=AsyncMock(return_value=[]),
+        )
+        poller = DownloadPoller(bot=bot, config=cfg, db=db, arr=arr)  # type: ignore[arg-type]
+        completed = await poller.poll_once()
+
+        assert completed == 0
+        arr.get_queue.assert_not_awaited()
+        arr.list_library.assert_not_awaited()
+        arr.get_history.assert_not_awaited()

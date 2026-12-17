@@ -477,6 +477,8 @@ class DownloadPoller:
         completed_count = 0
         processed_ids: set[int] = set()
         for media_type, requests in by_type.items():
+            if self.config.service_config(media_type) is None:
+                continue
             snapshot = await self._fetch_service_snapshot(media_type)
             if snapshot is None:
                 continue

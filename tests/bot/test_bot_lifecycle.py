@@ -152,6 +152,52 @@ async def test_bot_registers_text_hint_overrides(make_bot) -> None:
     assert library_cmd.parameters[0].description == "Filtrar por estado"  # type: ignore[attr-defined]
 
 
+async def test_bot_flattens_commands_when_only_radarr_is_configured(
+    make_bot,
+) -> None:
+    bot, arr, _, _ = await make_bot(include_radarr=True, include_sonarr=False)
+    top_level = {cmd.name: cmd for cmd in bot.tree.get_commands()}
+    admin_perms = discord.Permissions(administrator=True)
+
+    for cmd_name in ("request", "remove", "report", "sync", "delete"):
+        cmd = top_level[cmd_name]
+        assert isinstance(cmd, app_commands.Command)
+    assert top_level["sync"].default_permissions == admin_perms
+    assert top_level["delete"].default_permissions == admin_perms
+    assert top_level["request"].description == "Request media"
+    assert top_level["request"].parameters[0].description == "Movie title to search for"  # type: ignore[attr-defined]
+
+    user = _make_user(201, "alice")
+    arr.search.return_value = []
+    inter = _make_interaction(user, command_name="request")
+    inter.followup.send = AsyncMock(return_value=SimpleNamespace(delete=AsyncMock()))
+    await top_level["request"].callback(inter, name="Dune")  # type: ignore[attr-defined]
+    arr.search.assert_awaited_once_with("movie", "Dune", limit=10)
+
+
+async def test_bot_flattens_commands_when_only_sonarr_is_configured(
+    make_bot,
+) -> None:
+    bot, arr, _, _ = await make_bot(include_radarr=False, include_sonarr=True)
+    top_level = {cmd.name: cmd for cmd in bot.tree.get_commands()}
+
+    for cmd_name in ("request", "remove", "report", "sync", "delete"):
+        cmd = top_level[cmd_name]
+        assert isinstance(cmd, app_commands.Command)
+    assert top_level["request"].description == "Request media"
+    assert (
+        top_level["request"].parameters[0].description
+        == "TV series title to search for"
+    )  # type: ignore[attr-defined]
+
+    user = _make_user(201, "alice")
+    arr.search.return_value = []
+    inter = _make_interaction(user, command_name="request")
+    inter.followup.send = AsyncMock(return_value=SimpleNamespace(delete=AsyncMock()))
+    await top_level["request"].callback(inter, name="Severance")  # type: ignore[attr-defined]
+    arr.search.assert_awaited_once_with("tv", "Severance", limit=10)
+
+
 async def test_users_command_omits_all_time_option_when_window_days_disabled(
     make_bot,
 ) -> None:

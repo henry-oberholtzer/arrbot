@@ -2,101 +2,145 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import discord
 from discord import app_commands
 
+from arrbot.config import MediaTarget
+
+
+def _register_media_command(
+    tree: app_commands.CommandTree[Any],
+    *,
+    name: str,
+    description: str,
+    targets: tuple[MediaTarget, ...],
+    build_command: Callable[
+        [MediaTarget, str, str], app_commands.Command[Any, ..., Any]
+    ],
+    subcommand_description: Callable[[MediaTarget], str],
+    admin_only: bool = False,
+) -> None:
+    """Register a flat Command for one service, or a Group of labeled subcommands."""
+    admin_perms = discord.Permissions(administrator=True)
+    if len(targets) == 1:
+        cmd = build_command(targets[0], name, description)
+        if admin_only:
+            cmd.default_permissions = admin_perms
+        tree.add_command(cmd)
+        return
+
+    group = (
+        app_commands.Group(
+            name=name,
+            description=description,
+            default_permissions=admin_perms,
+        )
+        if admin_only
+        else app_commands.Group(name=name, description=description)
+    )
+    for target in targets:
+        group.add_command(
+            build_command(target, target.request_label, subcommand_description(target))
+        )
+    tree.add_command(group)
+
 
 def register_bot_commands(bot: Any) -> None:
     """Register slash command groups, commands, and global error handler on ``bot.tree``."""
-    radarr_label: str = bot.config.radarr.request_label
-    sonarr_label: str = bot.config.sonarr.request_label
+    targets: tuple[MediaTarget, ...] = bot.config.media_targets
     hints = bot.config.text.hint
 
-    request_group = app_commands.Group(
-        name="request",
-        description=hints.request,
-    )
+    def _service_suffix(target: MediaTarget) -> str:
+        return "movie" if target.media_type == "movie" else "tv"
 
-    @request_group.command(
-        name=sonarr_label,
-        description=hints.request_tv,
-    )
-    @app_commands.describe(name=hints.request_tv_name)
-    async def request_tv(interaction: discord.Interaction, name: str) -> None:
-        await bot.handle_request_command(interaction, media_type="tv", name=name)
+    def _make_name_command(
+        handler: Callable[..., Any],
+        prefix: str,
+    ) -> Callable[[MediaTarget, str, str], app_commands.Command[Any, ..., Any]]:
+        def _build(
+            target: MediaTarget, cmd_name: str, cmd_description: str
+        ) -> app_commands.Command[Any, ..., Any]:
+            name_hint = getattr(hints, f"{prefix}_{_service_suffix(target)}_name")
 
-    @request_group.command(
-        name=radarr_label,
-        description=hints.request_movie,
-    )
-    @app_commands.describe(name=hints.request_movie_name)
-    async def request_movie(interaction: discord.Interaction, name: str) -> None:
-        await bot.handle_request_command(interaction, media_type="movie", name=name)
+            @app_commands.describe(name=name_hint)
+            async def _callback(interaction: discord.Interaction, name: str) -> None:
+                await handler(interaction, media_type=target.media_type, name=name)
 
-    sync_group = app_commands.Group(
+            return app_commands.Command(
+                name=cmd_name, description=cmd_description, callback=_callback
+            )
+
+        return _build
+
+    def _make_sync_command(
+        target: MediaTarget, cmd_name: str, cmd_description: str
+    ) -> app_commands.Command[Any, ..., Any]:
+        async def _callback(interaction: discord.Interaction) -> None:
+            await bot.handle_request_sync_command(
+                interaction, media_type=target.media_type
+            )
+
+        return app_commands.Command(
+            name=cmd_name, description=cmd_description, callback=_callback
+        )
+
+    def _make_report_command(
+        target: MediaTarget, cmd_name: str, cmd_description: str
+    ) -> app_commands.Command[Any, ..., Any]:
+        suffix = _service_suffix(target)
+        name_hint = getattr(hints, f"report_{suffix}_name")
+        issue_hint = getattr(hints, f"report_{suffix}_issue")
+
+        @app_commands.describe(name=name_hint, issue=issue_hint)
+        async def _callback(
+            interaction: discord.Interaction, name: str, issue: str
+        ) -> None:
+            await bot.handle_report_command(
+                interaction, media_type=target.media_type, name=name, issue=issue
+            )
+
+        return app_commands.Command(
+            name=cmd_name, description=cmd_description, callback=_callback
+        )
+
+    for cmd_name, handler, admin_only in (
+        ("request", bot.handle_request_command, False),
+        ("remove", bot.handle_remove_command, False),
+        ("delete", bot.handle_delete_command, True),
+    ):
+        _register_media_command(
+            bot.tree,
+            name=cmd_name,
+            description=getattr(hints, cmd_name),
+            targets=targets,
+            build_command=_make_name_command(handler, cmd_name),
+            subcommand_description=lambda t, p=cmd_name: getattr(
+                hints, f"{p}_{_service_suffix(t)}"
+            ),
+            admin_only=admin_only,
+        )
+
+    _register_media_command(
+        bot.tree,
         name="sync",
         description=hints.sync,
-        default_permissions=discord.Permissions(administrator=True),
+        targets=targets,
+        build_command=_make_sync_command,
+        subcommand_description=lambda t: getattr(hints, f"sync_{_service_suffix(t)}"),
+        admin_only=True,
     )
 
-    @sync_group.command(
-        name=sonarr_label,
-        description=hints.sync_tv,
+    _register_media_command(
+        bot.tree,
+        name="report",
+        description=hints.report,
+        targets=targets,
+        build_command=_make_report_command,
+        subcommand_description=lambda t: getattr(hints, f"report_{_service_suffix(t)}"),
     )
-    async def sync_tv(interaction: discord.Interaction) -> None:
-        await bot.handle_request_sync_command(interaction, media_type="tv")
-
-    @sync_group.command(
-        name=radarr_label,
-        description=hints.sync_movie,
-    )
-    async def sync_movie(interaction: discord.Interaction) -> None:
-        await bot.handle_request_sync_command(interaction, media_type="movie")
-
-    remove_group = app_commands.Group(
-        name="remove",
-        description=hints.remove,
-    )
-
-    @remove_group.command(
-        name=sonarr_label,
-        description=hints.remove_tv,
-    )
-    @app_commands.describe(name=hints.remove_tv_name)
-    async def remove_tv(interaction: discord.Interaction, name: str) -> None:
-        await bot.handle_remove_command(interaction, media_type="tv", name=name)
-
-    @remove_group.command(
-        name=radarr_label,
-        description=hints.remove_movie,
-    )
-    @app_commands.describe(name=hints.remove_movie_name)
-    async def remove_movie(interaction: discord.Interaction, name: str) -> None:
-        await bot.handle_remove_command(interaction, media_type="movie", name=name)
-
-    delete_group = app_commands.Group(
-        name="delete",
-        description=hints.delete,
-        default_permissions=discord.Permissions(administrator=True),
-    )
-
-    @delete_group.command(
-        name=sonarr_label,
-        description=hints.delete_tv,
-    )
-    @app_commands.describe(name=hints.delete_tv_name)
-    async def delete_tv(interaction: discord.Interaction, name: str) -> None:
-        await bot.handle_delete_command(interaction, media_type="tv", name=name)
-
-    @delete_group.command(
-        name=radarr_label,
-        description=hints.delete_movie,
-    )
-    @app_commands.describe(name=hints.delete_movie_name)
-    async def delete_movie(interaction: discord.Interaction, name: str) -> None:
-        await bot.handle_delete_command(interaction, media_type="movie", name=name)
 
     @app_commands.command(name="help", description=hints.help)
     async def help_command(interaction: discord.Interaction) -> None:
@@ -157,41 +201,6 @@ def register_bot_commands(bot: Any) -> None:
         description=hints.users,
     )(app_commands.default_permissions(administrator=True)(_users_callback))
 
-    report_group = app_commands.Group(
-        name="report",
-        description=hints.report,
-    )
-
-    @report_group.command(
-        name=radarr_label,
-        description=hints.report_movie,
-    )
-    @app_commands.describe(
-        name=hints.report_movie_name,
-        issue=hints.report_movie_issue,
-    )
-    async def report_movie(
-        interaction: discord.Interaction, name: str, issue: str
-    ) -> None:
-        await bot.handle_report_command(
-            interaction, media_type="movie", name=name, issue=issue
-        )
-
-    @report_group.command(
-        name=sonarr_label,
-        description=hints.report_tv,
-    )
-    @app_commands.describe(
-        name=hints.report_tv_name,
-        issue=hints.report_tv_issue,
-    )
-    async def report_tv(
-        interaction: discord.Interaction, name: str, issue: str
-    ) -> None:
-        await bot.handle_report_command(
-            interaction, media_type="tv", name=name, issue=issue
-        )
-
     @app_commands.command(name="resolve", description=hints.resolve)
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
@@ -203,11 +212,6 @@ def register_bot_commands(bot: Any) -> None:
     ) -> None:
         await bot.handle_resolve_command(interaction, report_id=report_id, note=note)
 
-    bot.tree.add_command(request_group)
-    bot.tree.add_command(sync_group)
-    bot.tree.add_command(remove_group)
-    bot.tree.add_command(delete_group)
-    bot.tree.add_command(report_group)
     bot.tree.add_command(resolve_command)
     bot.tree.add_command(help_command)
     bot.tree.add_command(library_command)

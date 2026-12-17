@@ -29,6 +29,8 @@ def _make_config(
     weighted_requests: bool = False,
     radarr_request_label: str | None = None,
     sonarr_request_label: str | None = None,
+    include_radarr: bool = True,
+    include_sonarr: bool = True,
     text: dict[str, Any] | None = None,
 ):
     data: dict = {
@@ -37,16 +39,6 @@ def _make_config(
             "application_id": 1234567890,
             "admin_user_ids": [100],
             "admin_role_ids": list(admin_role_ids),
-        },
-        "radarr": {
-            "url": "http://radarr.local:7878",
-            "api_key": "r-key",
-            "root_folder": "/movies",
-        },
-        "sonarr": {
-            "url": "http://sonarr.local:8989",
-            "api_key": "s-key",
-            "root_folder": "/tv",
         },
         "approvals": {
             "require_for_requests": require_for_requests,
@@ -58,6 +50,22 @@ def _make_config(
         },
         "database": {"path": str(tmp_path / "bot_test.db")},
     }
+    if include_radarr:
+        data["radarr"] = {
+            "url": "http://radarr.local:7878",
+            "api_key": "r-key",
+            "root_folder": "/movies",
+        }
+        if radarr_request_label is not None:
+            data["radarr"]["request_label"] = radarr_request_label
+    if include_sonarr:
+        data["sonarr"] = {
+            "url": "http://sonarr.local:8989",
+            "api_key": "s-key",
+            "root_folder": "/tv",
+        }
+        if sonarr_request_label is not None:
+            data["sonarr"]["request_label"] = sonarr_request_label
     if guild_id is not None:
         data["discord"]["guild_id"] = guild_id
     if notification_channel_id is not None:
@@ -68,10 +76,6 @@ def _make_config(
         data["quotas"]["max_requests"] = max_requests
     if max_gb is not None:
         data["quotas"]["max_gb"] = max_gb
-    if radarr_request_label is not None:
-        data["radarr"]["request_label"] = radarr_request_label
-    if sonarr_request_label is not None:
-        data["sonarr"]["request_label"] = sonarr_request_label
     if text is not None:
         data["text"] = text
     return parse_config(data)

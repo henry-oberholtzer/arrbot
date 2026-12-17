@@ -201,15 +201,18 @@ class StatusCommandsMixin(ArrBotBase):
     async def handle_help_command(self, interaction: discord.Interaction) -> None:
         """Display commands available to the caller, omitting admin commands for non-admins."""
         caller_is_admin = is_admin(interaction.user, self.config)
-        movie_label = self.config.radarr.request_label
-        tv_label = self.config.sonarr.request_label
-        target_choices = f"<{movie_label}|{tv_label}>"
+        targets = self.config.media_targets
+        target_suffix = (
+            f" <{'|'.join(target.request_label for target in targets)}>"
+            if len(targets) > 1
+            else ""
+        )
         help_cfg = self.config.text.help
 
         library_lines = [
-            f"- `/request {target_choices} <name>` — {help_cfg.request}",
-            f"- `/remove {target_choices} <name>` — {help_cfg.remove}",
-            f"- `/report {target_choices} <name> <issue>` — {help_cfg.report}",
+            f"- `/request{target_suffix} <name>` — {help_cfg.request}",
+            f"- `/remove{target_suffix} <name>` — {help_cfg.remove}",
+            f"- `/report{target_suffix} <name> <issue>` — {help_cfg.report}",
         ]
         info_lines = [
             f"- `/library [status]` — {help_cfg.library}",
@@ -232,8 +235,8 @@ class StatusCommandsMixin(ArrBotBase):
                     help_cfg.admin_section,
                     [
                         users_cmd_help,
-                        f"- `/sync {target_choices}` — {help_cfg.sync}",
-                        f"- `/delete {target_choices} <name>` — {help_cfg.delete}",
+                        f"- `/sync{target_suffix}` — {help_cfg.sync}",
+                        f"- `/delete{target_suffix} <name>` — {help_cfg.delete}",
                         f"- `/resolve <report_id> [note]` — {help_cfg.resolve}",
                     ],
                 )

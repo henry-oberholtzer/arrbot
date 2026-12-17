@@ -113,10 +113,31 @@ async def test_help_command_reflects_configured_request_labels(make_bot) -> None
     assert len(admin_content) <= 2000
     admin_section = admin_content.split("### Administrative", maxsplit=1)[1]
     assert (
-        "- `/sync <4k|hdtv>` — Sync Radarr or Sonarr tags with tracked requests & mark unclaimed"
+        "- `/sync <4k|hdtv>` — Sync media tags with tracked requests & mark unclaimed"
         in admin_section
     )
     assert "- `/delete <4k|hdtv> <name>`" in admin_section
+
+
+async def test_help_command_omits_target_labels_when_single_service_configured(
+    make_bot,
+) -> None:
+    for flags in (
+        {"include_radarr": True, "include_sonarr": False},
+        {"include_radarr": False, "include_sonarr": True},
+    ):
+        bot, _, _, _ = await make_bot(**flags)
+        admin_user = _make_user(100, "admin_user")
+        inter = _make_interaction(admin_user, command_name="help")
+        await bot.handle_help_command(inter)
+
+        content = inter.response.send_message.await_args.kwargs["content"]
+        assert "- `/request <name>` —" in content
+        assert "- `/remove <name>` —" in content
+        assert "- `/report <name> <issue>` —" in content
+        assert "- `/sync` —" in content
+        assert "- `/delete <name>` —" in content
+        assert "<movie|tv>" not in content
 
 
 async def test_help_command_uses_text_help_overrides(make_bot) -> None:
