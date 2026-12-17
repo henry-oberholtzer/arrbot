@@ -112,7 +112,10 @@ async def test_help_command_reflects_configured_request_labels(make_bot) -> None
     admin_content = admin_inter.response.send_message.await_args.kwargs["content"]
     assert len(admin_content) <= 2000
     admin_section = admin_content.split("### Administrative", maxsplit=1)[1]
-    assert "- `/sync <4k|hdtv>` — Sync Radarr (4k) or Sonarr (hdtv)" in admin_section
+    assert (
+        "- `/sync <4k|hdtv>` — Sync Radarr or Sonarr tags with tracked requests & mark unclaimed"
+        in admin_section
+    )
     assert "- `/delete <4k|hdtv> <name>`" in admin_section
 
 
@@ -122,13 +125,13 @@ async def test_help_command_uses_text_help_overrides(make_bot) -> None:
         sonarr_request_label="hdtv",
         text={
             "help": {
-                "title": "## Custom {bot_name} ({radarr_label}/{sonarr_label})",
+                "title": "## Custom %s Help",
                 "library_section": "Media Requests",
                 "info_section": "Details",
                 "admin_section": "Staff",
-                "request": "Request {radarr_label} or {sonarr_label} (note: 4K requires approval)",
+                "request": "Request 4k or hdtv (note: 4K requires approval)",
                 "library": "Check your queue and quota",
-                "sync": "Sync {radarr_label} & {sonarr_label} tags",
+                "sync": "Sync 4k & hdtv tags",
             }
         },
     )
@@ -138,7 +141,7 @@ async def test_help_command_uses_text_help_overrides(make_bot) -> None:
     await bot.handle_help_command(inter)
 
     content = inter.response.send_message.await_args.kwargs["content"]
-    assert content.startswith("## Custom arrbot (4k/hdtv)\n")
+    assert content.startswith("## Custom arrbot Help\n")
     assert "### Media Requests" in content
     assert (
         "- `/request <4k|hdtv> <name>` — Request 4k or hdtv (note: 4K requires approval)"

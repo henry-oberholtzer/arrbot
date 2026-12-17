@@ -131,7 +131,7 @@ async def test_bot_registers_text_hint_overrides(make_bot) -> None:
         text={
             "hint": {
                 "request": "Solicitar contenido",
-                "request_movie": "Pedir pelicula {radarr_label}",
+                "request_movie": "Pedir pelicula 4k",
                 "request_movie_name": "Nombre de la pelicula",
                 "library_status": "Filtrar por estado",
             }

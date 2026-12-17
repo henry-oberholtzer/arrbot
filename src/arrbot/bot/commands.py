@@ -14,102 +14,99 @@ def register_bot_commands(bot: Any) -> None:
     sonarr_label: str = bot.config.sonarr.request_label
     hints = bot.config.text.hint
 
-    def _hint(template: str) -> str:
-        return template.format(radarr_label=radarr_label, sonarr_label=sonarr_label)
-
     request_group = app_commands.Group(
         name="request",
-        description=_hint(hints.request),
+        description=hints.request,
     )
 
     @request_group.command(
         name=sonarr_label,
-        description=_hint(hints.request_tv),
+        description=hints.request_tv,
     )
-    @app_commands.describe(name=_hint(hints.request_tv_name))
+    @app_commands.describe(name=hints.request_tv_name)
     async def request_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="tv", name=name)
 
     @request_group.command(
         name=radarr_label,
-        description=_hint(hints.request_movie),
+        description=hints.request_movie,
     )
-    @app_commands.describe(name=_hint(hints.request_movie_name))
+    @app_commands.describe(name=hints.request_movie_name)
     async def request_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="movie", name=name)
 
     sync_group = app_commands.Group(
         name="sync",
-        description=_hint(hints.sync),
+        description=hints.sync,
         default_permissions=discord.Permissions(administrator=True),
     )
 
     @sync_group.command(
         name=sonarr_label,
-        description=_hint(hints.sync_tv),
+        description=hints.sync_tv,
     )
     async def sync_tv(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="tv")
 
     @sync_group.command(
         name=radarr_label,
-        description=_hint(hints.sync_movie),
+        description=hints.sync_movie,
     )
     async def sync_movie(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="movie")
 
     remove_group = app_commands.Group(
         name="remove",
-        description=_hint(hints.remove),
+        description=hints.remove,
     )
 
     @remove_group.command(
         name=sonarr_label,
-        description=_hint(hints.remove_tv),
+        description=hints.remove_tv,
     )
-    @app_commands.describe(name=_hint(hints.remove_tv_name))
+    @app_commands.describe(name=hints.remove_tv_name)
     async def remove_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_remove_command(interaction, media_type="tv", name=name)
 
     @remove_group.command(
         name=radarr_label,
-        description=_hint(hints.remove_movie),
+        description=hints.remove_movie,
     )
-    @app_commands.describe(name=_hint(hints.remove_movie_name))
+    @app_commands.describe(name=hints.remove_movie_name)
     async def remove_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_remove_command(interaction, media_type="movie", name=name)
 
     delete_group = app_commands.Group(
         name="delete",
-        description=_hint(hints.delete),
+        description=hints.delete,
         default_permissions=discord.Permissions(administrator=True),
     )
 
     @delete_group.command(
         name=sonarr_label,
-        description=_hint(hints.delete_tv),
+        description=hints.delete_tv,
     )
-    @app_commands.describe(name=_hint(hints.delete_tv_name))
+    @app_commands.describe(name=hints.delete_tv_name)
     async def delete_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="tv", name=name)
 
     @delete_group.command(
         name=radarr_label,
-        description=_hint(hints.delete_movie),
+        description=hints.delete_movie,
     )
-    @app_commands.describe(name=_hint(hints.delete_movie_name))
+    @app_commands.describe(name=hints.delete_movie_name)
     async def delete_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="movie", name=name)
 
-    @app_commands.command(name="help", description=_hint(hints.help))
+    @app_commands.command(name="help", description=hints.help)
     async def help_command(interaction: discord.Interaction) -> None:
         await bot.handle_help_command(interaction)
 
     @app_commands.command(
         name="library",
-        description=_hint(hints.library),
+        description=hints.library,
     )
-    @app_commands.describe(status=_hint(hints.library_status))
+    @app_commands.describe(status=hints.library_status)
     @app_commands.choices(
         status=[
             app_commands.Choice(name="Pending Approval", value="pending_approval"),
@@ -132,8 +129,8 @@ def register_bot_commands(bot: Any) -> None:
     if bot.config.quotas.effective_window_days is not None:
 
         @app_commands.describe(
-            user=_hint(hints.users_user),
-            all_time=_hint(hints.users_all_time),
+            user=hints.users_user,
+            all_time=hints.users_all_time,
         )
         async def _users_callback(
             interaction: discord.Interaction,
@@ -147,7 +144,7 @@ def register_bot_commands(bot: Any) -> None:
     else:
 
         @app_commands.describe(
-            user=_hint(hints.users_user),
+            user=hints.users_user,
         )
         async def _users_callback(
             interaction: discord.Interaction,
@@ -157,21 +154,21 @@ def register_bot_commands(bot: Any) -> None:
 
     users_command = app_commands.command(
         name="users",
-        description=_hint(hints.users),
+        description=hints.users,
     )(app_commands.default_permissions(administrator=True)(_users_callback))
 
     report_group = app_commands.Group(
         name="report",
-        description=_hint(hints.report),
+        description=hints.report,
     )
 
     @report_group.command(
         name=radarr_label,
-        description=_hint(hints.report_movie),
+        description=hints.report_movie,
     )
     @app_commands.describe(
-        name=_hint(hints.report_movie_name),
-        issue=_hint(hints.report_movie_issue),
+        name=hints.report_movie_name,
+        issue=hints.report_movie_issue,
     )
     async def report_movie(
         interaction: discord.Interaction, name: str, issue: str
@@ -182,11 +179,11 @@ def register_bot_commands(bot: Any) -> None:
 
     @report_group.command(
         name=sonarr_label,
-        description=_hint(hints.report_tv),
+        description=hints.report_tv,
     )
     @app_commands.describe(
-        name=_hint(hints.report_tv_name),
-        issue=_hint(hints.report_tv_issue),
+        name=hints.report_tv_name,
+        issue=hints.report_tv_issue,
     )
     async def report_tv(
         interaction: discord.Interaction, name: str, issue: str
@@ -195,11 +192,11 @@ def register_bot_commands(bot: Any) -> None:
             interaction, media_type="tv", name=name, issue=issue
         )
 
-    @app_commands.command(name="resolve", description=_hint(hints.resolve))
+    @app_commands.command(name="resolve", description=hints.resolve)
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
-        report_id=_hint(hints.resolve_report_id),
-        note=_hint(hints.resolve_note),
+        report_id=hints.resolve_report_id,
+        note=hints.resolve_note,
     )
     async def resolve_command(
         interaction: discord.Interaction, report_id: int, note: str | None = None
