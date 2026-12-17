@@ -222,9 +222,25 @@ class HintTextConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class TextConfig:
-    """Centralized user-facing help messages and slash-command hints."""
+class CommandsTextConfig:
+    """Configurable registered names for Discord slash commands."""
 
+    request: str
+    remove: str
+    report: str
+    library: str
+    help: str
+    users: str
+    sync: str
+    delete: str
+    resolve: str
+
+
+@dataclass(frozen=True, slots=True)
+class TextConfig:
+    """Centralized user-facing command names, help messages, and command hints."""
+
+    commands: CommandsTextConfig
     help: HelpTextConfig
     hint: HintTextConfig
 
@@ -466,14 +482,20 @@ def _parse_quality_profile(table: dict[str, Any], section: str) -> str:
     )
 
 
-def _parse_request_label(table: dict[str, Any], section: str) -> str:
-    raw = _require_non_empty_str(table, section, "request_label")
+def _parse_slash_command_name(value: Any, path: str) -> str:
+    raw = _validate_non_empty_str(value, path)
     normalized = raw.lower()
     try:
         validate_slash_command_name(normalized)
     except ValueError as exc:
-        raise ConfigError(f"{section}.request_label: {exc}") from exc
+        raise ConfigError(f"{path}: {exc}") from exc
     return normalized
+
+
+def _parse_request_label(table: dict[str, Any], section: str) -> str:
+    if "request_label" not in table:
+        raise ConfigError(f"Missing required config key: {section}.request_label")
+    return _parse_slash_command_name(table["request_label"], f"{section}.request_label")
 
 
 def _parse_arr_service(table: dict[str, Any], section: str) -> ArrServiceConfig:
@@ -660,6 +682,24 @@ def _parse_text_section[T](
     return cls(**parsed)
 
 
+def _parse_commands_text(table: dict[str, Any]) -> CommandsTextConfig:
+    parsed: dict[str, Any] = {}
+    seen: dict[str, str] = {}
+    for cfg_field in fields(CommandsTextConfig):
+        name = cfg_field.name
+        if name not in table:
+            raise ConfigError(f"Missing required config key: text.commands.{name}")
+        cmd_name = _parse_slash_command_name(table[name], f"text.commands.{name}")
+        if cmd_name in seen:
+            raise ConfigError(
+                f"text.commands.{name} and text.commands.{seen[cmd_name]} must differ "
+                f"(both are {cmd_name!r})."
+            )
+        seen[cmd_name] = name
+        parsed[name] = cmd_name
+    return CommandsTextConfig(**parsed)
+
+
 def _parse_text(
     table: dict[str, Any],
     *,
@@ -667,9 +707,11 @@ def _parse_text(
     radarr_label: str | None,
     sonarr_label: str | None,
 ) -> TextConfig:
+    commands_table = _require_table(table, "commands")
     help_table = _require_table(table, "help")
     hint_table = _require_table(table, "hint")
 
+    commands_cfg = _parse_commands_text(commands_table)
     help_cfg = _parse_text_section(
         help_table,
         section="text.help",
@@ -683,7 +725,7 @@ def _parse_text(
         dynamic_defaults=_custom_hint_defaults(radarr_label, sonarr_label),
         max_length=100,
     )
-    return TextConfig(help=help_cfg, hint=hint_cfg)
+    return TextConfig(commands=commands_cfg, help=help_cfg, hint=hint_cfg)
 
 
 def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> AppConfig:
@@ -706,6 +748,7 @@ def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> App
     _require_table(data, "logging", required=False)
     _require_table(data, "polling", required=False)
     user_text = _require_table(data, "text", required=False)
+    _require_table(user_text, "commands", required=False)
     _require_table(user_text, "help", required=False)
     user_text_hint = _require_table(user_text, "hint", required=False)
 
