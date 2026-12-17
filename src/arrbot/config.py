@@ -7,7 +7,10 @@ import os
 import shutil
 import sys
 import tomllib
-from dataclasses import dataclass, field, fields
+from copy import deepcopy
+from dataclasses import dataclass, fields
+from functools import lru_cache
+from importlib import resources
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -16,7 +19,7 @@ from discord.app_commands.commands import validate_name as validate_slash_comman
 
 APP_NAME = "arrbot"
 DEFAULT_CONFIG_FILENAME = "config.toml"
-DEFAULT_DB_FILENAME = "arrbot.db"
+DEFAULT_CONFIG_RESOURCE = "default_config.toml"
 VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 
@@ -95,24 +98,24 @@ class ArrServiceConfig:
     url: str
     api_key: str
     root_folder: str
-    quality_profile: str = "1"
-    request_label: str = "movie"
-    timeout_seconds: float = 15.0
+    quality_profile: str
+    request_label: str
+    timeout_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
 class ApprovalsConfig:
     """Admin approval requirements for user-initiated actions."""
 
-    require_for_requests: bool = False
-    require_for_deletions: bool = False
+    require_for_requests: bool
+    require_for_deletions: bool
 
 
 @dataclass(frozen=True, slots=True)
 class QuotasConfig:
     """Per-user request and storage limits, optionally scoped to a rolling window."""
 
-    window_days: int = 7
+    window_days: int
     max_gb: float | None = None
     max_requests: int | None = None
     weighted_requests: bool = False
@@ -141,16 +144,14 @@ class QuotasConfig:
 class DatabaseConfig:
     """Local SQLite persistence settings."""
 
-    path: str = field(
-        default_factory=lambda: str(default_config_dir() / DEFAULT_DB_FILENAME)
-    )
+    path: str
 
 
 @dataclass(frozen=True, slots=True)
 class LoggingConfig:
     """Logging verbosity and optional file output settings."""
 
-    level: str = "INFO"
+    level: str
     file: str | None = None
 
 
@@ -158,78 +159,74 @@ class LoggingConfig:
 class PollingConfig:
     """Background polling interval settings."""
 
-    interval_seconds: int = 60
+    interval_seconds: int
 
 
 @dataclass(frozen=True, slots=True)
 class HelpTextConfig:
     """Configurable copy for the ``/help`` command."""
 
-    title: str = "## {bot_name} Commands"
-    library_section: str = "Library Management"
-    info_section: str = "Info"
-    admin_section: str = "Administrative"
-    request: str = "Request a movie or TV season, or add a request to an existing one"
-    remove: str = "Remove your request for a movie or cancel a pending request"
-    report: str = "Report an issue with a movie or TV season."
-    library: str = "View your tracked requests and remaining quota"
-    help: str = "Show this help message"
-    users: str = "View per-user request counts and GB totals"
-    sync: str = "Sync Radarr ({radarr_label}) or Sonarr ({sonarr_label}) tags with tracked requests & mark unclaimed"
-    delete: str = "Completely delete a movie from Radarr or TV season from Sonarr, regardless of active requests"
-    resolve: str = "Resolve an open media issue report"
+    title: str
+    library_section: str
+    info_section: str
+    admin_section: str
+    request: str
+    remove: str
+    report: str
+    library: str
+    help: str
+    users: str
+    sync: str
+    delete: str
+    resolve: str
 
 
 @dataclass(frozen=True, slots=True)
 class HintTextConfig:
     """Configurable Discord slash-command descriptions and argument hints."""
 
-    request: str = "Request TV shows or movies"
-    request_tv: str = "Request a TV series"
-    request_tv_name: str = "TV series title to search for"
-    request_movie: str = "Request a movie"
-    request_movie_name: str = "Movie title to search for"
-    sync: str = "Admin: sync Radarr or Sonarr tags with tracked requests"
-    sync_tv: str = "Admin: sync Sonarr series tags with tracked requests"
-    sync_movie: str = "Admin: sync Radarr movie tags with tracked requests"
-    remove: str = "Remove your media request or cancel a pending request"
-    remove_tv: str = (
-        "Remove your request for a TV series/season or cancel a pending request"
-    )
-    remove_tv_name: str = "TV series title to search in your requests"
-    remove_movie: str = "Remove your request for a movie or cancel a pending request"
-    remove_movie_name: str = "Movie title to search in your requests"
-    delete: str = "Admin: delete a movie or a TV season from the library"
-    delete_tv: str = "Admin: delete a TV series or season from Sonarr"
-    delete_tv_name: str = "TV series title to search in the library"
-    delete_movie: str = "Admin: delete a movie from Radarr"
-    delete_movie_name: str = "Movie title to search in the library"
-    report: str = "Report an issue with a movie or TV series in the library"
-    report_movie: str = "Report an issue with a movie"
-    report_movie_name: str = "Movie title to search in the library"
-    report_movie_issue: str = "Description of the issue"
-    report_tv: str = "Report an issue with a TV series"
-    report_tv_name: str = "TV series title to search in the library"
-    report_tv_issue: str = "Description of the issue"
-    resolve: str = "Admin: resolve an open media issue report"
-    resolve_report_id: str = "Numeric ID of the report to resolve"
-    resolve_note: str = "Optional resolution note to share with the reporter"
-    help: str = "Show available commands and how to use them"
-    library: str = "View your requested library, statuses, and remaining quota"
-    library_status: str = "Optional status filter"
-    users: str = "Admin: view per-user request counts and GB totals"
-    users_user: str = "Optional specific user to inspect"
-    users_all_time: str = (
-        "Include all-time totals instead of only the rolling quota window"
-    )
+    request: str
+    request_tv: str
+    request_tv_name: str
+    request_movie: str
+    request_movie_name: str
+    sync: str
+    sync_tv: str
+    sync_movie: str
+    remove: str
+    remove_tv: str
+    remove_tv_name: str
+    remove_movie: str
+    remove_movie_name: str
+    delete: str
+    delete_tv: str
+    delete_tv_name: str
+    delete_movie: str
+    delete_movie_name: str
+    report: str
+    report_movie: str
+    report_movie_name: str
+    report_movie_issue: str
+    report_tv: str
+    report_tv_name: str
+    report_tv_issue: str
+    resolve: str
+    resolve_report_id: str
+    resolve_note: str
+    help: str
+    library: str
+    library_status: str
+    users: str
+    users_user: str
+    users_all_time: str
 
 
 @dataclass(frozen=True, slots=True)
 class TextConfig:
     """Centralized user-facing help messages and slash-command hints."""
 
-    help: HelpTextConfig = field(default_factory=HelpTextConfig)
-    hint: HintTextConfig = field(default_factory=HintTextConfig)
+    help: HelpTextConfig
+    hint: HintTextConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +241,7 @@ class AppConfig:
     database: DatabaseConfig
     logging: LoggingConfig
     polling: PollingConfig
-    text: TextConfig = field(default_factory=TextConfig)
+    text: TextConfig
 
     def request_label_for(self, media_type: str) -> str:
         """Return the configured slash-command label for ``'movie'`` or ``'tv'``."""
@@ -253,6 +250,61 @@ class AppConfig:
         if media_type == "tv":
             return self.sonarr.request_label
         raise ValueError(f"media_type must be 'movie' or 'tv', got {media_type!r}.")
+
+
+@lru_cache(maxsize=1)
+def _load_default_config_raw() -> dict[str, Any]:
+    try:
+        raw_bytes = (
+            resources.files(APP_NAME).joinpath(DEFAULT_CONFIG_RESOURCE).read_bytes()
+        )
+        parsed = tomllib.loads(raw_bytes.decode("utf-8"))
+    except (
+        FileNotFoundError,
+        OSError,
+        UnicodeDecodeError,
+        tomllib.TOMLDecodeError,
+    ) as exc:
+        raise ConfigError(
+            f"Failed to load bundled default config ({DEFAULT_CONFIG_RESOURCE}): {exc}"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise ConfigError(
+            f"Bundled default config ({DEFAULT_CONFIG_RESOURCE}) root must be a TOML table."
+        )
+    return parsed
+
+
+def load_default_config_data() -> dict[str, Any]:
+    """Return a deep copy of the bundled default TOML configuration mapping."""
+    return deepcopy(_load_default_config_raw())
+
+
+def _deep_merge_tables(
+    defaults: dict[str, Any], overrides: dict[str, Any]
+) -> dict[str, Any]:
+    """Recursively merge TOML ``overrides`` on top of ``defaults``."""
+    merged = deepcopy(defaults)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge_tables(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def default_logging_config() -> LoggingConfig:
+    """Return the default ``LoggingConfig`` loaded from ``default_config.toml``."""
+    defaults = load_default_config_data()
+    return _parse_logging(_require_table(defaults, "logging"))
+
+
+def default_database_path() -> str:
+    """Return the default database path loaded from ``default_config.toml``."""
+    defaults = load_default_config_data()
+    return _parse_database(
+        _require_table(defaults, "database"), has_user_path=False
+    ).path
 
 
 def _require_table(
@@ -318,11 +370,9 @@ def _optional_positive_int(
     return _validate_positive_int(table[key], f"{section}.{key}")
 
 
-def _optional_bool(
-    table: dict[str, Any], section: str, key: str, default: bool
-) -> bool:
+def _require_bool(table: dict[str, Any], section: str, key: str) -> bool:
     if key not in table:
-        return default
+        raise ConfigError(f"Missing required config key: {section}.{key}")
     value = table[key]
     if not isinstance(value, bool):
         raise ConfigError(f"{section}.{key} must be a boolean.")
@@ -361,8 +411,6 @@ def _parse_discord(table: dict[str, Any]) -> DiscordConfig:
 
 
 def _parse_quality_profile(table: dict[str, Any], section: str) -> str:
-    if "quality_profile" not in table:
-        return "1"
     raw = table["quality_profile"]
     if isinstance(raw, bool):
         raise ConfigError(
@@ -377,10 +425,8 @@ def _parse_quality_profile(table: dict[str, Any], section: str) -> str:
     )
 
 
-def _parse_request_label(table: dict[str, Any], section: str, default: str) -> str:
-    if "request_label" not in table:
-        return default
-    raw = _validate_non_empty_str(table["request_label"], f"{section}.request_label")
+def _parse_request_label(table: dict[str, Any], section: str) -> str:
+    raw = _require_non_empty_str(table, section, "request_label")
     normalized = raw.lower()
     try:
         validate_slash_command_name(normalized)
@@ -389,22 +435,17 @@ def _parse_request_label(table: dict[str, Any], section: str, default: str) -> s
     return normalized
 
 
-def _parse_arr_service(
-    table: dict[str, Any], section: str, *, default_request_label: str
-) -> ArrServiceConfig:
+def _parse_arr_service(table: dict[str, Any], section: str) -> ArrServiceConfig:
     if "url" not in table:
         raise ConfigError(f"Missing required config key: {section}.url")
     url = _validate_http_url(table["url"], f"{section}.url")
     api_key = _require_non_empty_str(table, section, "api_key")
     root_folder = _require_non_empty_str(table, section, "root_folder")
     quality_profile = _parse_quality_profile(table, section)
-    request_label = _parse_request_label(table, section, default_request_label)
-
-    timeout_seconds = 15.0
-    if "timeout_seconds" in table:
-        timeout_seconds = _validate_positive_number(
-            table["timeout_seconds"], f"{section}.timeout_seconds"
-        )
+    request_label = _parse_request_label(table, section)
+    timeout_seconds = _validate_positive_number(
+        table["timeout_seconds"], f"{section}.timeout_seconds"
+    )
 
     return ArrServiceConfig(
         url=url,
@@ -417,12 +458,8 @@ def _parse_arr_service(
 
 
 def _parse_approvals(table: dict[str, Any], discord: DiscordConfig) -> ApprovalsConfig:
-    require_for_requests = _optional_bool(
-        table, "approvals", "require_for_requests", False
-    )
-    require_for_deletions = _optional_bool(
-        table, "approvals", "require_for_deletions", False
-    )
+    require_for_requests = _require_bool(table, "approvals", "require_for_requests")
+    require_for_deletions = _require_bool(table, "approvals", "require_for_deletions")
 
     if (require_for_requests or require_for_deletions) and not (
         discord.admin_user_ids or discord.admin_role_ids
@@ -459,10 +496,8 @@ def _validate_positive_number_or_disabled(value: Any, path: str) -> float:
 
 
 def _parse_quotas(table: dict[str, Any]) -> QuotasConfig:
-    window_days = (
-        _validate_positive_int_or_disabled(table["window_days"], "quotas.window_days")
-        if "window_days" in table
-        else 7
+    window_days = _validate_positive_int_or_disabled(
+        table["window_days"], "quotas.window_days"
     )
 
     max_gb: float | None = None
@@ -475,7 +510,7 @@ def _parse_quotas(table: dict[str, Any]) -> QuotasConfig:
             table["max_requests"], "quotas.max_requests"
         )
 
-    weighted_requests = _optional_bool(table, "quotas", "weighted_requests", False)
+    weighted_requests = _require_bool(table, "quotas", "weighted_requests")
 
     return QuotasConfig(
         window_days=window_days,
@@ -493,23 +528,23 @@ def _resolve_relative_path(raw_path: str, *, config_dir: Path | None) -> str:
 
 
 def _parse_database(
-    table: dict[str, Any], *, config_dir: Path | None = None
+    table: dict[str, Any], *, has_user_path: bool, config_dir: Path | None = None
 ) -> DatabaseConfig:
-    base_dir = config_dir if config_dir is not None else default_config_dir()
-    if "path" not in table:
-        return DatabaseConfig(path=str(base_dir / DEFAULT_DB_FILENAME))
-
-    raw_path = _validate_non_empty_str(table["path"], "database.path")
+    raw_path = _require_non_empty_str(table, "database", "path")
     if raw_path == ":memory:":
         return DatabaseConfig(path=":memory:")
+    if not has_user_path:
+        base_dir = config_dir if config_dir is not None else default_config_dir()
+        return DatabaseConfig(
+            path=_resolve_relative_path(raw_path, config_dir=base_dir)
+        )
     return DatabaseConfig(path=_resolve_relative_path(raw_path, config_dir=config_dir))
 
 
 def _parse_logging(
     table: dict[str, Any], *, config_dir: Path | None = None
 ) -> LoggingConfig:
-    level = _optional_non_empty_str(table, "logging", "level", default="INFO")
-    assert level is not None
+    level = _require_non_empty_str(table, "logging", "level")
     normalized_level = level.upper()
     if normalized_level not in VALID_LOG_LEVELS:
         raise ConfigError(
@@ -525,30 +560,8 @@ def _parse_logging(
 
 
 def _parse_polling(table: dict[str, Any]) -> PollingConfig:
-    interval_seconds = _optional_positive_int(
-        table, "polling", "interval_seconds", default=60
-    )
-    assert interval_seconds is not None
+    interval_seconds = _require_positive_int(table, "polling", "interval_seconds")
     return PollingConfig(interval_seconds=interval_seconds)
-
-
-def _validate_text_template(
-    template: str,
-    *,
-    path: str,
-    format_vars: dict[str, str],
-    max_length: int | None = None,
-) -> None:
-    try:
-        rendered = template.format(**format_vars)
-    except (KeyError, IndexError, ValueError) as exc:
-        raise ConfigError(f"{path} has invalid template placeholder: {exc}") from exc
-    if not rendered.strip():
-        raise ConfigError(f"{path} must not render to an empty string.")
-    if max_length is not None and len(rendered) > max_length:
-        raise ConfigError(
-            f"{path} must be at most {max_length} characters (got {len(rendered)})."
-        )
 
 
 def _custom_hint_defaults(radarr_label: str, sonarr_label: str) -> dict[str, str]:
@@ -581,53 +594,49 @@ def _parse_text_section[T](
     *,
     section: str,
     cls: type[T],
-    format_vars: dict[str, str],
-    extra_vars_by_field: dict[str, dict[str, str]] | None = None,
+    user_table: dict[str, Any] | None = None,
     dynamic_defaults: dict[str, str] | None = None,
     max_length: int | None = None,
 ) -> T:
     parsed: dict[str, Any] = {}
-    defaults_instance = cls()
     for cfg_field in fields(cls):  # type: ignore[arg-type]
         name = cfg_field.name
-        if name in table:
-            value = _validate_non_empty_str(table[name], f"{section}.{name}")
-        elif dynamic_defaults and name in dynamic_defaults:
+        if (
+            dynamic_defaults
+            and name in dynamic_defaults
+            and (user_table is None or name not in user_table)
+        ):
             value = dynamic_defaults[name]
         else:
-            value = getattr(defaults_instance, name)
-        field_vars = dict(format_vars)
-        if extra_vars_by_field and name in extra_vars_by_field:
-            field_vars.update(extra_vars_by_field[name])
-        _validate_text_template(
-            value,
-            path=f"{section}.{name}",
-            format_vars=field_vars,
-            max_length=max_length,
-        )
+            value = _require_non_empty_str(table, section, name)
+        if max_length is not None and len(value) > max_length:
+            raise ConfigError(
+                f"{section}.{name} must be at most {max_length} characters (got {len(value)})."
+            )
         parsed[name] = value
     return cls(**parsed)
 
 
 def _parse_text(
-    table: dict[str, Any], *, radarr_label: str, sonarr_label: str
+    table: dict[str, Any],
+    *,
+    user_hint_table: dict[str, Any],
+    radarr_label: str,
+    sonarr_label: str,
 ) -> TextConfig:
-    help_table = _require_table(table, "help", required=False)
-    hint_table = _require_table(table, "hint", required=False)
-    label_vars = {"radarr_label": radarr_label, "sonarr_label": sonarr_label}
+    help_table = _require_table(table, "help")
+    hint_table = _require_table(table, "hint")
 
     help_cfg = _parse_text_section(
         help_table,
         section="text.help",
         cls=HelpTextConfig,
-        format_vars=label_vars,
-        extra_vars_by_field={"title": {"bot_name": APP_NAME}},
     )
     hint_cfg = _parse_text_section(
         hint_table,
         section="text.hint",
         cls=HintTextConfig,
-        format_vars=label_vars,
+        user_table=user_hint_table,
         dynamic_defaults=_custom_hint_defaults(radarr_label, sonarr_label),
         max_length=100,
     )
@@ -639,30 +648,39 @@ def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> App
     if not isinstance(data, dict):
         raise ConfigError("Root config must be a TOML table.")
 
-    discord = _parse_discord(_require_table(data, "discord"))
-    radarr = _parse_arr_service(
-        _require_table(data, "radarr"), "radarr", default_request_label="movie"
-    )
-    sonarr = _parse_arr_service(
-        _require_table(data, "sonarr"), "sonarr", default_request_label="tv"
-    )
+    _require_table(data, "discord")
+    _require_table(data, "radarr")
+    _require_table(data, "sonarr")
+    _require_table(data, "approvals", required=False)
+    _require_table(data, "quotas", required=False)
+    user_database = _require_table(data, "database", required=False)
+    _require_table(data, "logging", required=False)
+    _require_table(data, "polling", required=False)
+    user_text = _require_table(data, "text", required=False)
+    _require_table(user_text, "help", required=False)
+    user_text_hint = _require_table(user_text, "hint", required=False)
+
+    merged = _deep_merge_tables(load_default_config_data(), data)
+
+    discord = _parse_discord(merged["discord"])
+    radarr = _parse_arr_service(merged["radarr"], "radarr")
+    sonarr = _parse_arr_service(merged["sonarr"], "sonarr")
     if radarr.request_label == sonarr.request_label:
         raise ConfigError(
             f"radarr.request_label and sonarr.request_label must differ (both are {radarr.request_label!r})."
         )
-    approvals = _parse_approvals(
-        _require_table(data, "approvals", required=False), discord
-    )
-    quotas = _parse_quotas(_require_table(data, "quotas", required=False))
+    approvals = _parse_approvals(merged["approvals"], discord)
+    quotas = _parse_quotas(merged["quotas"])
     database = _parse_database(
-        _require_table(data, "database", required=False), config_dir=config_dir
+        merged["database"],
+        has_user_path="path" in user_database,
+        config_dir=config_dir,
     )
-    logging = _parse_logging(
-        _require_table(data, "logging", required=False), config_dir=config_dir
-    )
-    polling = _parse_polling(_require_table(data, "polling", required=False))
+    logging = _parse_logging(merged["logging"], config_dir=config_dir)
+    polling = _parse_polling(merged["polling"])
     text = _parse_text(
-        _require_table(data, "text", required=False),
+        merged["text"],
+        user_hint_table=user_text_hint,
         radarr_label=radarr.request_label,
         sonarr_label=sonarr.request_label,
     )

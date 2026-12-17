@@ -136,8 +136,8 @@ cp config.example.toml ~/.config/arrbot/config.toml
 - **`[polling]`** *(optional)*:
   - `interval_seconds` *(default `60`)*: Interval in seconds for polling Radarr and Sonarr queues/history.
 - **`[text]`** *(optional)*:
-  - **`[text.help]`**: Override `/help` headings (`title`, `library_section`, `info_section`, `admin_section`) and command descriptions (`request`, `remove`, `report`, `library`, `help`, `users`, `sync`, `delete`, `resolve`). Supports `{radarr_label}`, `{sonarr_label}`, and (for `title`) `{bot_name}`.
-  - **`[text.hint]`**: Override Discord slash-command descriptions and parameter hints (e.g., `request`, `request_tv`, `request_tv_name`, `request_movie`, `request_movie_name`, `sync`, `sync_tv`, `sync_movie`, `remove`, `remove_tv`, `remove_tv_name`, `remove_movie`, `remove_movie_name`, `delete`, `delete_tv`, `delete_tv_name`, `delete_movie`, `delete_movie_name`, `report`, `report_movie`, `report_movie_name`, `report_movie_issue`, `report_tv`, `report_tv_name`, `report_tv_issue`, `resolve`, `resolve_report_id`, `resolve_note`, `help`, `library`, `library_status`, `users`, `users_user`, `users_all_time`). Rendered hints must be 1–100 characters.
+  - **`[text.help]`**: Override `/help` headings (`title`, `library_section`, `info_section`, `admin_section`) and command descriptions (`request`, `remove`, `report`, `library`, `help`, `users`, `sync`, `delete`, `resolve`). `%s` in `title` is replaced with the bot's display name.
+  - **`[text.hint]`**: Override Discord slash-command descriptions and parameter hints (e.g., `request`, `request_tv`, `request_tv_name`, `request_movie`, `request_movie_name`, `sync`, `sync_tv`, `sync_movie`, `remove`, `remove_tv`, `remove_tv_name`, `remove_movie`, `remove_movie_name`, `delete`, `delete_tv`, `delete_tv_name`, `delete_movie`, `delete_movie_name`, `report`, `report_movie`, `report_movie_name`, `report_movie_issue`, `report_tv`, `report_tv_name`, `report_tv_issue`, `resolve`, `resolve_report_id`, `resolve_note`, `help`, `library`, `library_status`, `users`, `users_user`, `users_all_time`). Hints must be 1–100 characters.
 
 ## Running
 

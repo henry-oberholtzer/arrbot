@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import TextIO
 
-from arrbot.config import LoggingConfig
+from arrbot.config import LoggingConfig, default_logging_config
 
 ROOT_LOGGER_NAME = "arrbot"
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
@@ -29,7 +29,7 @@ def setup_logging(
     stream: TextIO | None = None,
 ) -> logging.Logger:
     """Configure timestamped stream and optional file logging for ``arrbot``."""
-    cfg = config or LoggingConfig()
+    cfg = config or default_logging_config()
     level = getattr(logging, cfg.level.upper(), logging.INFO)
 
     logger = get_logger()

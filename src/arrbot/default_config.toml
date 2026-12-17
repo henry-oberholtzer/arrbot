@@ -1,0 +1,80 @@
+# Default configuration values for arrbot.
+# User config files override only the sections/keys they specify.
+
+[radarr]
+quality_profile = "1"
+request_label = "movie"
+timeout_seconds = 15.0
+
+[sonarr]
+quality_profile = "1"
+request_label = "tv"
+timeout_seconds = 15.0
+
+[approvals]
+require_for_requests = false
+require_for_deletions = false
+
+[quotas]
+window_days = 7
+weighted_requests = false
+
+[database]
+path = "arrbot.db"
+
+[logging]
+level = "INFO"
+
+[polling]
+interval_seconds = 60
+
+[text.help]
+title = "## %s Commands"
+library_section = "Library Management"
+info_section = "Info"
+admin_section = "Administrative"
+request = "Request a movie or TV season, or add a request to an existing one"
+remove = "Remove your request for a movie or cancel a pending request"
+report = "Report an issue with a movie or TV season."
+library = "View your tracked requests and remaining quota"
+help = "Show this help message"
+users = "View per-user request counts and GB totals"
+sync = "Sync Radarr or Sonarr tags with tracked requests & mark unclaimed"
+delete = "Completely delete a movie from Radarr or TV season from Sonarr, regardless of active requests"
+resolve = "Resolve an open media issue report"
+
+[text.hint]
+request = "Request TV shows or movies"
+request_tv = "Request a TV series"
+request_tv_name = "TV series title to search for"
+request_movie = "Request a movie"
+request_movie_name = "Movie title to search for"
+sync = "Admin: sync Radarr or Sonarr tags with tracked requests"
+sync_tv = "Admin: sync Sonarr series tags with tracked requests"
+sync_movie = "Admin: sync Radarr movie tags with tracked requests"
+remove = "Remove your media request or cancel a pending request"
+remove_tv = "Remove your request for a TV series/season or cancel a pending request"
+remove_tv_name = "TV series title to search in your requests"
+remove_movie = "Remove your request for a movie or cancel a pending request"
+remove_movie_name = "Movie title to search in your requests"
+delete = "Admin: delete a movie or a TV season from the library"
+delete_tv = "Admin: delete a TV series or season from Sonarr"
+delete_tv_name = "TV series title to search in the library"
+delete_movie = "Admin: delete a movie from Radarr"
+delete_movie_name = "Movie title to search in the library"
+report = "Report an issue with a movie or TV series in the library"
+report_movie = "Report an issue with a movie"
+report_movie_name = "Movie title to search in the library"
+report_movie_issue = "Description of the issue"
+report_tv = "Report an issue with a TV series"
+report_tv_name = "TV series title to search in the library"
+report_tv_issue = "Description of the issue"
+resolve = "Admin: resolve an open media issue report"
+resolve_report_id = "Numeric ID of the report to resolve"
+resolve_note = "Optional resolution note to share with the reporter"
+help = "Show available commands and how to use them"
+library = "View your requested library, statuses, and remaining quota"
+library_status = "Optional status filter"
+users = "Admin: view per-user request counts and GB totals"
+users_user = "Optional specific user to inspect"
+users_all_time = "Include all-time totals instead of only the rolling quota window"

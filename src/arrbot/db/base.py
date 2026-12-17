@@ -17,9 +17,9 @@ class DatabaseBase:
 
     def __init__(self, path: str | Path | None = None) -> None:
         if path is None:
-            from arrbot.config import DEFAULT_DB_FILENAME, default_config_dir
+            from arrbot.config import default_database_path
 
-            resolved = default_config_dir() / DEFAULT_DB_FILENAME
+            resolved: str | Path = default_database_path()
         else:
             resolved = path
         self._path = str(resolved)
