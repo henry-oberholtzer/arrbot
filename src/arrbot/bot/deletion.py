@@ -357,9 +357,10 @@ class DeleteCommandsMixin(ArrBotBase):
             include_all_library=False,
         )
         if not matches:
+            label = self.config.request_label_for(media_type)
             await _send_interaction_message(
                 interaction,
-                f"No active or pending {media_type} in your requests matches **{query}**.",
+                f"No active or pending {label} in your requests matches **{query}**.",
                 ephemeral=True,
                 delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
@@ -418,9 +419,10 @@ class DeleteCommandsMixin(ArrBotBase):
             include_all_library=True,
         )
         if not matches:
+            label = self.config.request_label_for(media_type)
             await _send_interaction_message(
                 interaction,
-                f"No {media_type} in the library matches **{query}**.",
+                f"No {label} in the library matches **{query}**.",
                 ephemeral=True,
                 delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )

@@ -46,9 +46,10 @@ class RequestCommandsMixin(ArrBotBase):
 
         results = await self.arr.search(media_type, query, limit=10)
         if not results:
+            label = self.config.request_label_for(media_type)
             await _send_interaction_message(
                 interaction,
-                f"No {media_type} results found matching **{query}**.",
+                f"No {label} results found matching **{query}**.",
                 ephemeral=True,
                 delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )

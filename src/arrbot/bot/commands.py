@@ -10,17 +10,34 @@ from discord import app_commands
 
 def register_bot_commands(bot: Any) -> None:
     """Register slash command groups, commands, and global error handler on ``bot.tree``."""
+    radarr_label: str = bot.config.radarr.request_label
+    sonarr_label: str = bot.config.sonarr.request_label
+
     request_group = app_commands.Group(
         name="request",
         description="Request TV shows or movies",
     )
 
-    @request_group.command(name="tv", description="Request a TV series")
+    @request_group.command(
+        name=sonarr_label,
+        description=(
+            "Request a TV series"
+            if sonarr_label == "tv"
+            else f"Request {sonarr_label} (TV series)"
+        ),
+    )
     @app_commands.describe(name="TV series title to search for")
     async def request_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="tv", name=name)
 
-    @request_group.command(name="movie", description="Request a movie")
+    @request_group.command(
+        name=radarr_label,
+        description=(
+            "Request a movie"
+            if radarr_label == "movie"
+            else f"Request {radarr_label} (movie)"
+        ),
+    )
     @app_commands.describe(name="Movie title to search for")
     async def request_movie(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_request_command(interaction, media_type="movie", name=name)
@@ -32,15 +49,23 @@ def register_bot_commands(bot: Any) -> None:
     )
 
     @sync_group.command(
-        name="tv",
-        description="Admin: sync Sonarr series tags with tracked requests",
+        name=sonarr_label,
+        description=(
+            "Admin: sync Sonarr series tags with tracked requests"
+            if sonarr_label == "tv"
+            else f"Admin: sync Sonarr ({sonarr_label}) tags with tracked requests"
+        ),
     )
     async def sync_tv(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="tv")
 
     @sync_group.command(
-        name="movie",
-        description="Admin: sync Radarr movie tags with tracked requests",
+        name=radarr_label,
+        description=(
+            "Admin: sync Radarr movie tags with tracked requests"
+            if radarr_label == "movie"
+            else f"Admin: sync Radarr ({radarr_label}) tags with tracked requests"
+        ),
     )
     async def sync_movie(interaction: discord.Interaction) -> None:
         await bot.handle_request_sync_command(interaction, media_type="movie")
@@ -51,16 +76,24 @@ def register_bot_commands(bot: Any) -> None:
     )
 
     @remove_group.command(
-        name="tv",
-        description="Remove your request for a TV series/season or cancel a pending request",
+        name=sonarr_label,
+        description=(
+            "Remove your request for a TV series/season or cancel a pending request"
+            if sonarr_label == "tv"
+            else f"Remove your {sonarr_label} request or cancel a pending request"
+        ),
     )
     @app_commands.describe(name="TV series title to search in your requests")
     async def remove_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_remove_command(interaction, media_type="tv", name=name)
 
     @remove_group.command(
-        name="movie",
-        description="Remove your request for a movie or cancel a pending request",
+        name=radarr_label,
+        description=(
+            "Remove your request for a movie or cancel a pending request"
+            if radarr_label == "movie"
+            else f"Remove your {radarr_label} request or cancel a pending request"
+        ),
     )
     @app_commands.describe(name="Movie title to search in your requests")
     async def remove_movie(interaction: discord.Interaction, name: str) -> None:
@@ -73,16 +106,24 @@ def register_bot_commands(bot: Any) -> None:
     )
 
     @delete_group.command(
-        name="tv",
-        description="Admin: delete a TV series or season from Sonarr",
+        name=sonarr_label,
+        description=(
+            "Admin: delete a TV series or season from Sonarr"
+            if sonarr_label == "tv"
+            else f"Admin: delete {sonarr_label} from Sonarr"
+        ),
     )
     @app_commands.describe(name="TV series title to search in the library")
     async def delete_tv(interaction: discord.Interaction, name: str) -> None:
         await bot.handle_delete_command(interaction, media_type="tv", name=name)
 
     @delete_group.command(
-        name="movie",
-        description="Admin: delete a movie from Radarr",
+        name=radarr_label,
+        description=(
+            "Admin: delete a movie from Radarr"
+            if radarr_label == "movie"
+            else f"Admin: delete {radarr_label} from Radarr"
+        ),
     )
     @app_commands.describe(name="Movie title to search in the library")
     async def delete_movie(interaction: discord.Interaction, name: str) -> None:
@@ -154,7 +195,14 @@ def register_bot_commands(bot: Any) -> None:
         description="Report an issue with a movie or TV series in the library",
     )
 
-    @report_group.command(name="movie", description="Report an issue with a movie")
+    @report_group.command(
+        name=radarr_label,
+        description=(
+            "Report an issue with a movie"
+            if radarr_label == "movie"
+            else f"Report an issue with {radarr_label} (movie)"
+        ),
+    )
     @app_commands.describe(
         name="Movie title to search in the library",
         issue="Description of the issue",
@@ -166,7 +214,14 @@ def register_bot_commands(bot: Any) -> None:
             interaction, media_type="movie", name=name, issue=issue
         )
 
-    @report_group.command(name="tv", description="Report an issue with a TV series")
+    @report_group.command(
+        name=sonarr_label,
+        description=(
+            "Report an issue with a TV series"
+            if sonarr_label == "tv"
+            else f"Report an issue with {sonarr_label} (TV series)"
+        ),
+    )
     @app_commands.describe(
         name="TV series title to search in the library",
         issue="Description of the issue",

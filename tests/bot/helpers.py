@@ -27,6 +27,8 @@ def _make_config(
     max_gb: float | None = 50.0,
     window_days: int = 7,
     weighted_requests: bool = False,
+    radarr_request_label: str | None = None,
+    sonarr_request_label: str | None = None,
 ):
     data: dict = {
         "discord": {
@@ -65,6 +67,10 @@ def _make_config(
         data["quotas"]["max_requests"] = max_requests
     if max_gb is not None:
         data["quotas"]["max_gb"] = max_gb
+    if radarr_request_label is not None:
+        data["radarr"]["request_label"] = radarr_request_label
+    if sonarr_request_label is not None:
+        data["sonarr"]["request_label"] = sonarr_request_label
     return parse_config(data)
 
 

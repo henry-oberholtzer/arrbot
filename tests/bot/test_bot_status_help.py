@@ -90,6 +90,32 @@ async def test_help_command_omits_all_time_on_users_when_window_days_disabled(
     assert "all_time" not in admin_section
 
 
+async def test_help_command_reflects_configured_request_labels(make_bot) -> None:
+    bot, _, _, _ = await make_bot(
+        radarr_request_label="4k",
+        sonarr_request_label="hdtv",
+    )
+
+    regular_user = _make_user(201, "alice")
+    user_inter = _make_interaction(regular_user, command_name="help")
+    await bot.handle_help_command(user_inter)
+    user_content = user_inter.response.send_message.await_args.kwargs["content"]
+    assert len(user_content) <= 2000
+    assert "- `/request <4k|hdtv> <name>`" in user_content
+    assert "- `/remove <4k|hdtv> <name>`" in user_content
+    assert "- `/report <4k|hdtv> <name> <issue>`" in user_content
+    assert "<movie|tv>" not in user_content
+
+    admin_user = _make_user(100, "admin_user")
+    admin_inter = _make_interaction(admin_user, command_name="help")
+    await bot.handle_help_command(admin_inter)
+    admin_content = admin_inter.response.send_message.await_args.kwargs["content"]
+    assert len(admin_content) <= 2000
+    admin_section = admin_content.split("### Administrative", maxsplit=1)[1]
+    assert "- `/sync <4k|hdtv>` — Sync Radarr (4k) or Sonarr (hdtv)" in admin_section
+    assert "- `/delete <4k|hdtv> <name>`" in admin_section
+
+
 async def test_help_command_uses_server_display_name_with_user_fallback(
     make_bot,
 ) -> None:

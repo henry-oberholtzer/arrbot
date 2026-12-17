@@ -201,11 +201,14 @@ class StatusCommandsMixin(ArrBotBase):
     async def handle_help_command(self, interaction: discord.Interaction) -> None:
         """Display commands available to the caller, omitting admin commands for non-admins."""
         caller_is_admin = is_admin(interaction.user, self.config)
+        movie_label = self.config.radarr.request_label
+        tv_label = self.config.sonarr.request_label
+        target_choices = f"<{movie_label}|{tv_label}>"
 
         library_lines = [
-            "- `/request <movie|tv> <name>` — Request a movie or TV season, or add a request to an existing one",
-            "- `/remove <movie|tv> <name>` — Remove your request for a movie or cancel a pending request",
-            "- `/report <movie|tv> <name> <issue>` — Report an issue with a movie or TV season.",
+            f"- `/request {target_choices} <name>` — Request a movie or TV season, or add a request to an existing one",
+            f"- `/remove {target_choices} <name>` — Remove your request for a movie or cancel a pending request",
+            f"- `/report {target_choices} <name> <issue>` — Report an issue with a movie or TV season.",
         ]
         info_lines = [
             "- `/library [status]` — View your tracked requests and remaining quota",
@@ -228,8 +231,8 @@ class StatusCommandsMixin(ArrBotBase):
                     "Administrative",
                     [
                         users_cmd_help,
-                        "- `/sync <movie|tv>` — Sync Radarr (movie) or Sonarr (tv) tags with tracked requests & mark unclaimed",
-                        "- `/delete <movie|tv> <name>` — Completely delete a movie from Radarr or TV season from Sonarr, regardless of active requests",
+                        f"- `/sync {target_choices}` — Sync Radarr ({movie_label}) or Sonarr ({tv_label}) tags with tracked requests & mark unclaimed",
+                        f"- `/delete {target_choices} <name>` — Completely delete a movie from Radarr or TV season from Sonarr, regardless of active requests",
                         "- `/resolve <report_id> [note]` — Resolve an open media issue report",
                     ],
                 )

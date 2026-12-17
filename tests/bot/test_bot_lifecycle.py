@@ -86,6 +86,44 @@ async def test_bot_registers_expected_commands_and_syncs_guild(make_bot) -> None
     assert bot.tree.sync.await_args.kwargs["guild"].id == 12345
 
 
+async def test_bot_uses_configured_request_labels_for_commands_and_dispatch(
+    make_bot,
+) -> None:
+    bot, arr, _, _ = await make_bot(
+        radarr_request_label="4k",
+        sonarr_request_label="hdtv",
+    )
+    top_level = {cmd.name: cmd for cmd in bot.tree.get_commands()}
+    for group_name in ("request", "sync", "remove", "delete", "report"):
+        sub_names = {c.name for c in top_level[group_name].commands}  # type: ignore[attr-defined]
+        assert sub_names == {"4k", "hdtv"}
+
+    user = _make_user(201, "alice")
+    arr.search.return_value = []
+
+    req_4k = top_level["request"].get_command("4k")  # type: ignore[attr-defined]
+    inter_4k = _make_interaction(user, command_name="request 4k")
+    inter_4k.followup.send = AsyncMock(return_value=SimpleNamespace(delete=AsyncMock()))
+    await req_4k.callback(inter_4k, name="Dune")
+    arr.search.assert_awaited_with("movie", "Dune", limit=10)
+    assert (
+        "No 4k results found matching **Dune**."
+        in inter_4k.followup.send.await_args.kwargs["content"]
+    )
+
+    req_hdtv = top_level["request"].get_command("hdtv")  # type: ignore[attr-defined]
+    inter_hdtv = _make_interaction(user, command_name="request hdtv")
+    inter_hdtv.followup.send = AsyncMock(
+        return_value=SimpleNamespace(delete=AsyncMock())
+    )
+    await req_hdtv.callback(inter_hdtv, name="Severance")
+    arr.search.assert_awaited_with("tv", "Severance", limit=10)
+    assert (
+        "No hdtv results found matching **Severance**."
+        in inter_hdtv.followup.send.await_args.kwargs["content"]
+    )
+
+
 async def test_users_command_omits_all_time_option_when_window_days_disabled(
     make_bot,
 ) -> None:

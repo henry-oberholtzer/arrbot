@@ -66,9 +66,10 @@ class ReportCommandsMixin(ArrBotBase):
         lowered = query.lower()
         matches = [item for item in library if lowered in item.title.lower()]
         if not matches:
+            label = self.config.request_label_for(media_type)
             await _send_interaction_message(
                 interaction,
-                f"No {media_type} in your library matches **{query}**.",
+                f"No {label} in your library matches **{query}**.",
                 ephemeral=True,
                 delete_after=REQUEST_DISMISS_AFTER_SECONDS,
             )
