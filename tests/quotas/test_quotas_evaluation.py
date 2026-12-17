@@ -614,3 +614,71 @@ async def test_weighted_requests_float_rounding_safety_and_disabled_mode(
         assert d_unweighted.allowed is False
         assert d_unweighted.usage.request_count == 3
         assert d_unweighted.usage.total_gb == pytest.approx(45.0)
+
+
+async def test_quota_rejection_uses_configured_remove_command_name(
+    tmp_path: Path,
+) -> None:
+    from arrbot.config import parse_config
+
+    cfg = parse_config(
+        {
+            "discord": {"token": "tok", "application_id": 1234567890},
+            "radarr": {
+                "url": "http://radarr.local:7878",
+                "api_key": "r-key",
+                "root_folder": "/movies",
+            },
+            "quotas": {"window_days": 7, "max_requests": 1, "max_gb": 10.0},
+            "database": {"path": str(tmp_path / "custom_remove.db")},
+            "text": {"commands": {"remove": "quitar"}},
+        }
+    )
+    async with Database(cfg.database.path) as db:
+        quotas = QuotaService(config=cfg, db=db)
+        user = _make_user(201, "alice")
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="Big Film",
+            external_id=10,
+            size_gb=12.0,
+            status=RequestStatus.COMPLETED,
+            created_at=now - timedelta(minutes=10),
+        )
+        d_gb = await quotas.evaluate_request(user, additional_gb=1.0, now=now)
+        assert d_gb.allowed is False
+        assert "`/quitar`" in (d_gb.reason or "")
+
+    cfg_count = parse_config(
+        {
+            "discord": {"token": "tok", "application_id": 1234567890},
+            "radarr": {
+                "url": "http://radarr.local:7878",
+                "api_key": "r-key",
+                "root_folder": "/movies",
+            },
+            "quotas": {"window_days": 7, "max_requests": 1},
+            "database": {"path": str(tmp_path / "custom_remove_count.db")},
+            "text": {"commands": {"remove": "quitar"}},
+        }
+    )
+    async with Database(cfg_count.database.path) as db:
+        quotas = QuotaService(config=cfg_count, db=db)
+        user = _make_user(201, "alice")
+        now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+        await db.create_request(
+            user_id=201,
+            username="alice",
+            media_type="movie",
+            title="One Film",
+            external_id=11,
+            size_gb=4.0,
+            status=RequestStatus.COMPLETED,
+            created_at=now - timedelta(minutes=10),
+        )
+        d_count = await quotas.evaluate_request(user, additional_gb=1.0, now=now)
+        assert d_count.allowed is False
+        assert "`/quitar`" in (d_count.reason or "")

@@ -174,6 +174,39 @@ async def test_help_command_uses_text_help_overrides(make_bot) -> None:
     assert "- `/sync <4k|hdtv>` — Sync 4k & hdtv tags" in content
 
 
+async def test_help_command_reflects_custom_text_command_names(make_bot) -> None:
+    bot, _, _, _ = await make_bot(
+        text={
+            "commands": {
+                "request": "pedir",
+                "remove": "quitar",
+                "report": "reportar",
+                "library": "biblioteca",
+                "help": "ayuda",
+                "users": "usuarios",
+                "sync": "sincronizar",
+                "delete": "eliminar",
+                "resolve": "resolver",
+            }
+        }
+    )
+
+    admin_user = _make_user(100, "admin_user")
+    inter = _make_interaction(admin_user, command_name="ayuda")
+    await bot.handle_help_command(inter)
+
+    content = inter.response.send_message.await_args.kwargs["content"]
+    assert "- `/pedir <movie|tv> <name>` —" in content
+    assert "- `/quitar <movie|tv> <name>` —" in content
+    assert "- `/reportar <movie|tv> <name> <issue>` —" in content
+    assert "- `/biblioteca [status]` —" in content
+    assert "- `/ayuda` —" in content
+    assert "- `/usuarios [user] [all_time]` —" in content
+    assert "- `/sincronizar <movie|tv>` —" in content
+    assert "- `/eliminar <movie|tv> <name>` —" in content
+    assert "- `/resolver <report_id> [note]` —" in content
+
+
 async def test_help_command_uses_server_display_name_with_user_fallback(
     make_bot,
 ) -> None:

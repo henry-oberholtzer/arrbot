@@ -119,6 +119,7 @@ class QuotaService:
                 remaining_gb=rem_gb,
             )
 
+        remove_cmd = self._config.text.commands.remove
         if max_gb is not None:
             limit_gb = round(max_gb, 6)
             if round(usage.total_gb, 6) >= limit_gb:
@@ -129,7 +130,7 @@ class QuotaService:
                     reason=(
                         f"Storage quota exceeded: {usage.total_gb:.1f} GB used "
                         f"(limit: {max_gb:.1f} GB{scope}). "
-                        "Remove items with `/remove` until you are below the limit."
+                        f"Remove items with `/{remove_cmd}` until you are below the limit."
                     ),
                     usage=usage,
                     remaining_requests=rem_reqs,
@@ -173,7 +174,7 @@ class QuotaService:
                 bypassed=False,
                 reason=(
                     f"Request limit reached: {used_str}/{max_requests} "
-                    f"{scope}{detail}. You need to remove a request with `/remove` before submitting a new one."
+                    f"{scope}{detail}. You need to remove a request with `/{remove_cmd}` before submitting a new one."
                 ),
                 usage=usage,
                 remaining_requests=0,

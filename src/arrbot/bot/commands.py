@@ -51,6 +51,7 @@ def _register_media_command(
 def register_bot_commands(bot: Any) -> None:
     """Register slash command groups, commands, and global error handler on ``bot.tree``."""
     targets: tuple[MediaTarget, ...] = bot.config.media_targets
+    cmds = bot.config.text.commands
     hints = bot.config.text.hint
 
     def _service_suffix(target: MediaTarget) -> str:
@@ -106,18 +107,18 @@ def register_bot_commands(bot: Any) -> None:
             name=cmd_name, description=cmd_description, callback=_callback
         )
 
-    for cmd_name, handler, admin_only in (
+    for cmd_key, handler, admin_only in (
         ("request", bot.handle_request_command, False),
         ("remove", bot.handle_remove_command, False),
         ("delete", bot.handle_delete_command, True),
     ):
         _register_media_command(
             bot.tree,
-            name=cmd_name,
-            description=getattr(hints, cmd_name),
+            name=getattr(cmds, cmd_key),
+            description=getattr(hints, cmd_key),
             targets=targets,
-            build_command=_make_name_command(handler, cmd_name),
-            subcommand_description=lambda t, p=cmd_name: getattr(
+            build_command=_make_name_command(handler, cmd_key),
+            subcommand_description=lambda t, p=cmd_key: getattr(
                 hints, f"{p}_{_service_suffix(t)}"
             ),
             admin_only=admin_only,
@@ -125,7 +126,7 @@ def register_bot_commands(bot: Any) -> None:
 
     _register_media_command(
         bot.tree,
-        name="sync",
+        name=cmds.sync,
         description=hints.sync,
         targets=targets,
         build_command=_make_sync_command,
@@ -135,19 +136,19 @@ def register_bot_commands(bot: Any) -> None:
 
     _register_media_command(
         bot.tree,
-        name="report",
+        name=cmds.report,
         description=hints.report,
         targets=targets,
         build_command=_make_report_command,
         subcommand_description=lambda t: getattr(hints, f"report_{_service_suffix(t)}"),
     )
 
-    @app_commands.command(name="help", description=hints.help)
+    @app_commands.command(name=cmds.help, description=hints.help)
     async def help_command(interaction: discord.Interaction) -> None:
         await bot.handle_help_command(interaction)
 
     @app_commands.command(
-        name="library",
+        name=cmds.library,
         description=hints.library,
     )
     @app_commands.describe(status=hints.library_status)
@@ -197,11 +198,11 @@ def register_bot_commands(bot: Any) -> None:
             await bot.handle_admin_user_requests_command(interaction, target_user=user)
 
     users_command = app_commands.command(
-        name="users",
+        name=cmds.users,
         description=hints.users,
     )(app_commands.default_permissions(administrator=True)(_users_callback))
 
-    @app_commands.command(name="resolve", description=hints.resolve)
+    @app_commands.command(name=cmds.resolve, description=hints.resolve)
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
         report_id=hints.resolve_report_id,

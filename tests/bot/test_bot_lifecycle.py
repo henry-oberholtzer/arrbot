@@ -198,6 +198,52 @@ async def test_bot_flattens_commands_when_only_sonarr_is_configured(
     arr.search.assert_awaited_once_with("tv", "Severance", limit=10)
 
 
+async def test_bot_registers_custom_text_command_names(make_bot) -> None:
+    custom_commands = {
+        "request": "pedir",
+        "remove": "quitar",
+        "report": "reportar",
+        "library": "biblioteca",
+        "help": "ayuda",
+        "users": "usuarios",
+        "sync": "sincronizar",
+        "delete": "eliminar",
+        "resolve": "resolver",
+    }
+    bot, arr, _, _ = await make_bot(text={"commands": custom_commands})
+    top_level = {cmd.name: cmd for cmd in bot.tree.get_commands()}
+    assert set(top_level) == set(custom_commands.values())
+
+    admin_perms = discord.Permissions(administrator=True)
+    for admin_key in ("sync", "delete", "users", "resolve"):
+        assert top_level[custom_commands[admin_key]].default_permissions == admin_perms
+
+    user = _make_user(201, "alice")
+    arr.search.return_value = []
+    pedir_movie = top_level["pedir"].get_command("movie")  # type: ignore[attr-defined]
+    inter = _make_interaction(user, command_name="pedir movie")
+    inter.followup.send = AsyncMock(return_value=SimpleNamespace(delete=AsyncMock()))
+    await pedir_movie.callback(inter, name="Dune")
+    arr.search.assert_awaited_once_with("movie", "Dune", limit=10)
+
+    # Also verify flattened single-service registration with custom command names
+    single_bot, single_arr, _, _ = await make_bot(
+        include_sonarr=False,
+        text={"commands": {"request": "solicitar", "delete": "borrar"}},
+    )
+    single_top = {cmd.name: cmd for cmd in single_bot.tree.get_commands()}
+    assert isinstance(single_top["solicitar"], app_commands.Command)
+    assert isinstance(single_top["borrar"], app_commands.Command)
+    assert single_top["borrar"].default_permissions == admin_perms
+    single_arr.search.return_value = []
+    single_inter = _make_interaction(user, command_name="solicitar")
+    single_inter.followup.send = AsyncMock(
+        return_value=SimpleNamespace(delete=AsyncMock())
+    )
+    await single_top["solicitar"].callback(single_inter, name="Arrival")  # type: ignore[attr-defined]
+    single_arr.search.assert_awaited_once_with("movie", "Arrival", limit=10)
+
+
 async def test_users_command_omits_all_time_option_when_window_days_disabled(
     make_bot,
 ) -> None:

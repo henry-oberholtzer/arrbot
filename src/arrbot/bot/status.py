@@ -207,16 +207,17 @@ class StatusCommandsMixin(ArrBotBase):
             if len(targets) > 1
             else ""
         )
+        cmds = self.config.text.commands
         help_cfg = self.config.text.help
 
         library_lines = [
-            f"- `/request{target_suffix} <name>` — {help_cfg.request}",
-            f"- `/remove{target_suffix} <name>` — {help_cfg.remove}",
-            f"- `/report{target_suffix} <name> <issue>` — {help_cfg.report}",
+            f"- `/{cmds.request}{target_suffix} <name>` — {help_cfg.request}",
+            f"- `/{cmds.remove}{target_suffix} <name>` — {help_cfg.remove}",
+            f"- `/{cmds.report}{target_suffix} <name> <issue>` — {help_cfg.report}",
         ]
         info_lines = [
-            f"- `/library [status]` — {help_cfg.library}",
-            f"- `/help` — {help_cfg.help}",
+            f"- `/{cmds.library} [status]` — {help_cfg.library}",
+            f"- `/{cmds.help}` — {help_cfg.help}",
         ]
 
         sections: list[tuple[str, list[str]]] = [
@@ -226,18 +227,18 @@ class StatusCommandsMixin(ArrBotBase):
 
         if caller_is_admin:
             users_cmd_help = (
-                f"- `/users [user] [all_time]` — {help_cfg.users}"
+                f"- `/{cmds.users} [user] [all_time]` — {help_cfg.users}"
                 if self.config.quotas.effective_window_days is not None
-                else f"- `/users [user]` — {help_cfg.users}"
+                else f"- `/{cmds.users} [user]` — {help_cfg.users}"
             )
             sections.append(
                 (
                     help_cfg.admin_section,
                     [
                         users_cmd_help,
-                        f"- `/sync{target_suffix}` — {help_cfg.sync}",
-                        f"- `/delete{target_suffix} <name>` — {help_cfg.delete}",
-                        f"- `/resolve <report_id> [note]` — {help_cfg.resolve}",
+                        f"- `/{cmds.sync}{target_suffix}` — {help_cfg.sync}",
+                        f"- `/{cmds.delete}{target_suffix} <name>` — {help_cfg.delete}",
+                        f"- `/{cmds.resolve} <report_id> [note]` — {help_cfg.resolve}",
                     ],
                 )
             )
