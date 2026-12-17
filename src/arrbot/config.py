@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from discord.app_commands.commands import validate_name as validate_slash_command_name
+
 APP_NAME = "arrbot"
 DEFAULT_CONFIG_FILENAME = "config.toml"
 DEFAULT_DB_FILENAME = "arrbot.db"
@@ -94,6 +96,7 @@ class ArrServiceConfig:
     api_key: str
     root_folder: str
     quality_profile: str = "1"
+    request_label: str = "movie"
     timeout_seconds: float = 15.0
 
 
@@ -170,6 +173,14 @@ class AppConfig:
     database: DatabaseConfig
     logging: LoggingConfig
     polling: PollingConfig
+
+    def request_label_for(self, media_type: str) -> str:
+        """Return the configured slash-command label for ``'movie'`` or ``'tv'``."""
+        if media_type == "movie":
+            return self.radarr.request_label
+        if media_type == "tv":
+            return self.sonarr.request_label
+        raise ValueError(f"media_type must be 'movie' or 'tv', got {media_type!r}.")
 
 
 def _require_table(
@@ -294,13 +305,28 @@ def _parse_quality_profile(table: dict[str, Any], section: str) -> str:
     )
 
 
-def _parse_arr_service(table: dict[str, Any], section: str) -> ArrServiceConfig:
+def _parse_request_label(table: dict[str, Any], section: str, default: str) -> str:
+    if "request_label" not in table:
+        return default
+    raw = _validate_non_empty_str(table["request_label"], f"{section}.request_label")
+    normalized = raw.lower()
+    try:
+        validate_slash_command_name(normalized)
+    except ValueError as exc:
+        raise ConfigError(f"{section}.request_label: {exc}") from exc
+    return normalized
+
+
+def _parse_arr_service(
+    table: dict[str, Any], section: str, *, default_request_label: str
+) -> ArrServiceConfig:
     if "url" not in table:
         raise ConfigError(f"Missing required config key: {section}.url")
     url = _validate_http_url(table["url"], f"{section}.url")
     api_key = _require_non_empty_str(table, section, "api_key")
     root_folder = _require_non_empty_str(table, section, "root_folder")
     quality_profile = _parse_quality_profile(table, section)
+    request_label = _parse_request_label(table, section, default_request_label)
 
     timeout_seconds = 15.0
     if "timeout_seconds" in table:
@@ -313,6 +339,7 @@ def _parse_arr_service(table: dict[str, Any], section: str) -> ArrServiceConfig:
         api_key=api_key,
         root_folder=root_folder,
         quality_profile=quality_profile,
+        request_label=request_label,
         timeout_seconds=timeout_seconds,
     )
 
@@ -439,8 +466,16 @@ def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> App
         raise ConfigError("Root config must be a TOML table.")
 
     discord = _parse_discord(_require_table(data, "discord"))
-    radarr = _parse_arr_service(_require_table(data, "radarr"), "radarr")
-    sonarr = _parse_arr_service(_require_table(data, "sonarr"), "sonarr")
+    radarr = _parse_arr_service(
+        _require_table(data, "radarr"), "radarr", default_request_label="movie"
+    )
+    sonarr = _parse_arr_service(
+        _require_table(data, "sonarr"), "sonarr", default_request_label="tv"
+    )
+    if radarr.request_label == sonarr.request_label:
+        raise ConfigError(
+            f"radarr.request_label and sonarr.request_label must differ (both are {radarr.request_label!r})."
+        )
     approvals = _parse_approvals(
         _require_table(data, "approvals", required=False), discord
     )
