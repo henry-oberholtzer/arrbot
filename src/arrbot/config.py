@@ -7,7 +7,7 @@ import os
 import shutil
 import sys
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -162,6 +162,77 @@ class PollingConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class HelpTextConfig:
+    """Configurable copy for the ``/help`` command."""
+
+    title: str = "## {bot_name} Commands"
+    library_section: str = "Library Management"
+    info_section: str = "Info"
+    admin_section: str = "Administrative"
+    request: str = "Request a movie or TV season, or add a request to an existing one"
+    remove: str = "Remove your request for a movie or cancel a pending request"
+    report: str = "Report an issue with a movie or TV season."
+    library: str = "View your tracked requests and remaining quota"
+    help: str = "Show this help message"
+    users: str = "View per-user request counts and GB totals"
+    sync: str = "Sync Radarr ({radarr_label}) or Sonarr ({sonarr_label}) tags with tracked requests & mark unclaimed"
+    delete: str = "Completely delete a movie from Radarr or TV season from Sonarr, regardless of active requests"
+    resolve: str = "Resolve an open media issue report"
+
+
+@dataclass(frozen=True, slots=True)
+class HintTextConfig:
+    """Configurable Discord slash-command descriptions and argument hints."""
+
+    request: str = "Request TV shows or movies"
+    request_tv: str = "Request a TV series"
+    request_tv_name: str = "TV series title to search for"
+    request_movie: str = "Request a movie"
+    request_movie_name: str = "Movie title to search for"
+    sync: str = "Admin: sync Radarr or Sonarr tags with tracked requests"
+    sync_tv: str = "Admin: sync Sonarr series tags with tracked requests"
+    sync_movie: str = "Admin: sync Radarr movie tags with tracked requests"
+    remove: str = "Remove your media request or cancel a pending request"
+    remove_tv: str = (
+        "Remove your request for a TV series/season or cancel a pending request"
+    )
+    remove_tv_name: str = "TV series title to search in your requests"
+    remove_movie: str = "Remove your request for a movie or cancel a pending request"
+    remove_movie_name: str = "Movie title to search in your requests"
+    delete: str = "Admin: delete a movie or a TV season from the library"
+    delete_tv: str = "Admin: delete a TV series or season from Sonarr"
+    delete_tv_name: str = "TV series title to search in the library"
+    delete_movie: str = "Admin: delete a movie from Radarr"
+    delete_movie_name: str = "Movie title to search in the library"
+    report: str = "Report an issue with a movie or TV series in the library"
+    report_movie: str = "Report an issue with a movie"
+    report_movie_name: str = "Movie title to search in the library"
+    report_movie_issue: str = "Description of the issue"
+    report_tv: str = "Report an issue with a TV series"
+    report_tv_name: str = "TV series title to search in the library"
+    report_tv_issue: str = "Description of the issue"
+    resolve: str = "Admin: resolve an open media issue report"
+    resolve_report_id: str = "Numeric ID of the report to resolve"
+    resolve_note: str = "Optional resolution note to share with the reporter"
+    help: str = "Show available commands and how to use them"
+    library: str = "View your requested library, statuses, and remaining quota"
+    library_status: str = "Optional status filter"
+    users: str = "Admin: view per-user request counts and GB totals"
+    users_user: str = "Optional specific user to inspect"
+    users_all_time: str = (
+        "Include all-time totals instead of only the rolling quota window"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TextConfig:
+    """Centralized user-facing help messages and slash-command hints."""
+
+    help: HelpTextConfig = field(default_factory=HelpTextConfig)
+    hint: HintTextConfig = field(default_factory=HintTextConfig)
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     """Top-level validated application configuration."""
 
@@ -173,6 +244,7 @@ class AppConfig:
     database: DatabaseConfig
     logging: LoggingConfig
     polling: PollingConfig
+    text: TextConfig = field(default_factory=TextConfig)
 
     def request_label_for(self, media_type: str) -> str:
         """Return the configured slash-command label for ``'movie'`` or ``'tv'``."""
@@ -460,6 +532,108 @@ def _parse_polling(table: dict[str, Any]) -> PollingConfig:
     return PollingConfig(interval_seconds=interval_seconds)
 
 
+def _validate_text_template(
+    template: str,
+    *,
+    path: str,
+    format_vars: dict[str, str],
+    max_length: int | None = None,
+) -> None:
+    try:
+        rendered = template.format(**format_vars)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ConfigError(f"{path} has invalid template placeholder: {exc}") from exc
+    if not rendered.strip():
+        raise ConfigError(f"{path} must not render to an empty string.")
+    if max_length is not None and len(rendered) > max_length:
+        raise ConfigError(
+            f"{path} must be at most {max_length} characters (got {len(rendered)})."
+        )
+
+
+def _custom_hint_defaults(radarr_label: str, sonarr_label: str) -> dict[str, str]:
+    overrides: dict[str, str] = {}
+    if sonarr_label != "tv":
+        overrides.update(
+            {
+                "request_tv": f"Request {sonarr_label} (TV series)",
+                "sync_tv": f"Admin: sync Sonarr ({sonarr_label}) tags with tracked requests",
+                "remove_tv": f"Remove your {sonarr_label} request or cancel a pending request",
+                "delete_tv": f"Admin: delete {sonarr_label} from Sonarr",
+                "report_tv": f"Report an issue with {sonarr_label} (TV series)",
+            }
+        )
+    if radarr_label != "movie":
+        overrides.update(
+            {
+                "request_movie": f"Request {radarr_label} (movie)",
+                "sync_movie": f"Admin: sync Radarr ({radarr_label}) tags with tracked requests",
+                "remove_movie": f"Remove your {radarr_label} request or cancel a pending request",
+                "delete_movie": f"Admin: delete {radarr_label} from Radarr",
+                "report_movie": f"Report an issue with {radarr_label} (movie)",
+            }
+        )
+    return overrides
+
+
+def _parse_text_section[T](
+    table: dict[str, Any],
+    *,
+    section: str,
+    cls: type[T],
+    format_vars: dict[str, str],
+    extra_vars_by_field: dict[str, dict[str, str]] | None = None,
+    dynamic_defaults: dict[str, str] | None = None,
+    max_length: int | None = None,
+) -> T:
+    parsed: dict[str, Any] = {}
+    defaults_instance = cls()
+    for cfg_field in fields(cls):  # type: ignore[arg-type]
+        name = cfg_field.name
+        if name in table:
+            value = _validate_non_empty_str(table[name], f"{section}.{name}")
+        elif dynamic_defaults and name in dynamic_defaults:
+            value = dynamic_defaults[name]
+        else:
+            value = getattr(defaults_instance, name)
+        field_vars = dict(format_vars)
+        if extra_vars_by_field and name in extra_vars_by_field:
+            field_vars.update(extra_vars_by_field[name])
+        _validate_text_template(
+            value,
+            path=f"{section}.{name}",
+            format_vars=field_vars,
+            max_length=max_length,
+        )
+        parsed[name] = value
+    return cls(**parsed)
+
+
+def _parse_text(
+    table: dict[str, Any], *, radarr_label: str, sonarr_label: str
+) -> TextConfig:
+    help_table = _require_table(table, "help", required=False)
+    hint_table = _require_table(table, "hint", required=False)
+    label_vars = {"radarr_label": radarr_label, "sonarr_label": sonarr_label}
+
+    help_cfg = _parse_text_section(
+        help_table,
+        section="text.help",
+        cls=HelpTextConfig,
+        format_vars=label_vars,
+        extra_vars_by_field={"title": {"bot_name": APP_NAME}},
+    )
+    hint_cfg = _parse_text_section(
+        hint_table,
+        section="text.hint",
+        cls=HintTextConfig,
+        format_vars=label_vars,
+        dynamic_defaults=_custom_hint_defaults(radarr_label, sonarr_label),
+        max_length=100,
+    )
+    return TextConfig(help=help_cfg, hint=hint_cfg)
+
+
 def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> AppConfig:
     """Validate a parsed TOML mapping and return an AppConfig instance."""
     if not isinstance(data, dict):
@@ -487,6 +661,11 @@ def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> App
         _require_table(data, "logging", required=False), config_dir=config_dir
     )
     polling = _parse_polling(_require_table(data, "polling", required=False))
+    text = _parse_text(
+        _require_table(data, "text", required=False),
+        radarr_label=radarr.request_label,
+        sonarr_label=sonarr.request_label,
+    )
 
     return AppConfig(
         discord=discord,
@@ -497,6 +676,7 @@ def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> App
         database=database,
         logging=logging,
         polling=polling,
+        text=text,
     )
 
 
