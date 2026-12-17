@@ -63,8 +63,24 @@ class ArrServiceBase:
         sonarr_client: Any | None = None,
     ) -> None:
         self._config = config
-        self._radarr = radarr_client or _build_client(AsyncRadarr, config.radarr)
-        self._sonarr = sonarr_client or _build_client(AsyncSonarr, config.sonarr)
+        self._radarr = (
+            radarr_client
+            if radarr_client is not None
+            else (
+                _build_client(AsyncRadarr, config.radarr)
+                if config.radarr is not None
+                else None
+            )
+        )
+        self._sonarr = (
+            sonarr_client
+            if sonarr_client is not None
+            else (
+                _build_client(AsyncSonarr, config.sonarr)
+                if config.sonarr is not None
+                else None
+            )
+        )
         self._resolved_quality_profiles: dict[str, QualityProfile] = {}
         self._log = get_logger("arr_service")
 
@@ -82,19 +98,32 @@ class ArrServiceBase:
     async def close(self) -> None:
         """Close underlying async HTTP sessions if supported by the clients."""
         for client in (self._radarr, self._sonarr):
-            if hasattr(client, "__aexit__"):
+            if client is not None and hasattr(client, "__aexit__"):
                 await client.__aexit__(None, None, None)
 
     def _service_meta(self, media_type: str) -> tuple[str, Any, ArrServiceConfig]:
         normalized = _validate_media_type(media_type)
         if normalized == "movie":
+            if self._radarr is None or self._config.radarr is None:
+                raise ArrServiceError(
+                    "radarr", "configure", "Radarr is not configured."
+                )
             return "radarr", self._radarr, self._config.radarr
+        if self._sonarr is None or self._config.sonarr is None:
+            raise ArrServiceError("sonarr", "configure", "Sonarr is not configured.")
         return "sonarr", self._sonarr, self._config.sonarr
 
     def _target_media_types(self, media_type: str | None) -> tuple[str, ...]:
-        if media_type is None:
-            return ("movie", "tv")
-        return (_validate_media_type(media_type),)
+        if media_type is not None:
+            return (_validate_media_type(media_type),)
+        return tuple(
+            mtype
+            for mtype, client, cfg in (
+                ("movie", self._radarr, self._config.radarr),
+                ("tv", self._sonarr, self._config.sonarr),
+            )
+            if client is not None and cfg is not None
+        )
 
     async def list_quality_profiles(self, media_type: str) -> list[QualityProfile]:
         """Return configured quality profiles from Radarr or Sonarr."""
@@ -147,11 +176,11 @@ class ArrServiceBase:
         return matched
 
     async def resolve_quality_profiles(self) -> dict[str, QualityProfile]:
-        """Resolve and log configured quality profiles for both Radarr and Sonarr."""
-        return {
-            "movie": await self.resolve_quality_profile("movie"),
-            "tv": await self.resolve_quality_profile("tv"),
-        }
+        """Resolve and log configured quality profiles for enabled *arr services."""
+        resolved: dict[str, QualityProfile] = {}
+        for media_type in self._target_media_types(None):
+            resolved[media_type] = await self.resolve_quality_profile(media_type)
+        return resolved
 
     async def _get_quality_profile_id(self, media_type: str) -> int:
         """Return cached quality profile ID, resolving on demand if not yet cached."""

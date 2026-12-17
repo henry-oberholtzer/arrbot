@@ -232,6 +232,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
         """Enable monitoring on a season (or future seasons) of an existing Sonarr series."""
         if arr_id <= 0:
             raise ValueError("arr_id must be positive.")
+        _, sonarr_client, _ = self._service_meta("tv")
         series_data = await self._fetch_raw_item("tv", arr_id)
         if season.future_seasons:
             raw_status = series_data.get("status")
@@ -253,7 +254,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
             updated = await self._call(
                 "sonarr",
                 "update_series",
-                lambda: self._sonarr.series.update(series_data),
+                lambda: sonarr_client.series.update(series_data),
             )
             return _normalize_library_item("tv", updated)
 
@@ -278,12 +279,12 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
         updated = await self._call(
             "sonarr",
             "update_series",
-            lambda: self._sonarr.series.update(series_data),
+            lambda: sonarr_client.series.update(series_data),
         )
         await self._call(
             "sonarr",
             "season_search",
-            lambda: self._sonarr.command.execute(
+            lambda: sonarr_client.command.execute(
                 "SeasonSearch", seriesId=arr_id, seasonNumber=season.season_number
             ),
         )
@@ -295,6 +296,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
         """Disable monitoring for a specific season (or future seasons) on an existing series."""
         if arr_id <= 0:
             raise ValueError("arr_id must be positive.")
+        _, sonarr_client, _ = self._service_meta("tv")
         series_data = await self._fetch_raw_item("tv", arr_id)
         if season.future_seasons:
             series_data["monitorNewItems"] = "none"
@@ -310,17 +312,18 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
         await self._call(
             "sonarr",
             "update_series",
-            lambda: self._sonarr.series.update(series_data),
+            lambda: sonarr_client.series.update(series_data),
         )
 
     async def _season_episode_file_ids(
         self, arr_id: int, season_number: int
     ) -> list[int]:
         """Return Sonarr episodeFile IDs belonging to ``season_number``."""
+        _, sonarr_client, _ = self._service_meta("tv")
         raw_files = await self._call(
             "sonarr",
             "get_episode_files",
-            lambda: self._sonarr.episode_file.get(series_id=arr_id),
+            lambda: sonarr_client.episode_file.get(series_id=arr_id),
         )
         if isinstance(raw_files, dict):
             file_entries = [raw_files]
@@ -349,7 +352,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
         raw_episodes = await self._call(
             "sonarr",
             "get_episodes",
-            lambda: self._sonarr.episode.get(series_id=arr_id),
+            lambda: sonarr_client.episode.get(series_id=arr_id),
         )
         ep_entries = (
             [raw_episodes]
@@ -386,6 +389,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
         if season_number < 0:
             raise ValueError("season_number cannot be negative.")
 
+        _, sonarr_client, _ = self._service_meta("tv")
         series_data = await self._fetch_raw_item("tv", arr_id)
         external_id = _extract_external_id("tv", series_data)
 
@@ -407,7 +411,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
             await self._call(
                 "sonarr",
                 "delete_episode_file",
-                lambda fid=file_id: self._sonarr.episode_file.delete(item_id=fid),
+                lambda fid=file_id: sonarr_client.episode_file.delete(item_id=fid),
             )
 
         raw_seasons = series_data.get("seasons")
@@ -422,7 +426,7 @@ class MediaMutationsMixin(LibraryMixin, TagsMixin):
         updated_raw = await self._call(
             "sonarr",
             "update_series",
-            lambda: self._sonarr.series.update(series_data),
+            lambda: sonarr_client.series.update(series_data),
         )
         effective_raw = (
             updated_raw
