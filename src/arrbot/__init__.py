@@ -55,6 +55,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         config = load_config(config_path)
     except ConfigError as exc:
+        setup_logging()
+        get_logger("cli").error("Configuration error: %s", exc)
         print(f"Configuration error: {exc}")
         return 1
 

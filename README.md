@@ -112,7 +112,7 @@ cp config.example.toml ~/.config/arrbot/config.toml
   - `admin_channel_id` *(optional)*: Channel ID where admin `/report` alerts and request/deletion approval prompts are sent (falls back to DMing `admin_user_ids` when unset or unreachable).
   - `admin_user_ids` *(optional)*: List of Discord user IDs with admin permissions.
   - `admin_role_ids` *(optional)*: List of Discord role IDs with admin permissions. Admin slash commands (`/sync`, `/delete`, `/users`, `/resolve`) default to Discord `Administrator` visibility in the `/` menu so non-admins cannot see them; if any configured admin lacks Discord's `Administrator` permission, grant access via Discord **Server Settings -> Integrations -> arrbot**.
-- **`[radarr]`** and **`[sonarr]`** (required):
+- **`[radarr]`** and **`[sonarr]`** *(at least one required; omit the unused section to disable it — when only one is configured, slash commands omit the `<movie|tv>` subcommand label)*:
   - `url`: Base `http://` or `https://` URL for your Radarr/Sonarr instance.
   - `api_key`: API key from Radarr/Sonarr (**Settings -> General**).
   - `root_folder`: Root media folder path configured in Radarr/Sonarr (e.g. `"/movies"`, `"/tv"`).

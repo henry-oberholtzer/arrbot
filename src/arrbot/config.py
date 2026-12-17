@@ -230,12 +230,22 @@ class TextConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class MediaTarget:
+    """Descriptor for an enabled Radarr or Sonarr service target."""
+
+    media_type: str
+    service_name: str
+    request_label: str
+    config: ArrServiceConfig
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     """Top-level validated application configuration."""
 
     discord: DiscordConfig
-    radarr: ArrServiceConfig
-    sonarr: ArrServiceConfig
+    radarr: ArrServiceConfig | None
+    sonarr: ArrServiceConfig | None
     approvals: ApprovalsConfig
     quotas: QuotasConfig
     database: DatabaseConfig
@@ -243,13 +253,44 @@ class AppConfig:
     polling: PollingConfig
     text: TextConfig
 
+    @property
+    def media_targets(self) -> tuple[MediaTarget, ...]:
+        """Return enabled Radarr and/or Sonarr service descriptors."""
+        targets: list[MediaTarget] = []
+        if self.radarr is not None:
+            targets.append(
+                MediaTarget(
+                    media_type="movie",
+                    service_name="radarr",
+                    request_label=self.radarr.request_label,
+                    config=self.radarr,
+                )
+            )
+        if self.sonarr is not None:
+            targets.append(
+                MediaTarget(
+                    media_type="tv",
+                    service_name="sonarr",
+                    request_label=self.sonarr.request_label,
+                    config=self.sonarr,
+                )
+            )
+        return tuple(targets)
+
+    def service_config(self, media_type: str) -> ArrServiceConfig | None:
+        """Return the configured service config for ``'movie'`` or ``'tv'``, if enabled."""
+        if media_type == "movie":
+            return self.radarr
+        if media_type == "tv":
+            return self.sonarr
+        raise ValueError(f"media_type must be 'movie' or 'tv', got {media_type!r}.")
+
     def request_label_for(self, media_type: str) -> str:
         """Return the configured slash-command label for ``'movie'`` or ``'tv'``."""
-        if media_type == "movie":
-            return self.radarr.request_label
-        if media_type == "tv":
-            return self.sonarr.request_label
-        raise ValueError(f"media_type must be 'movie' or 'tv', got {media_type!r}.")
+        cfg = self.service_config(media_type)
+        if cfg is not None:
+            return cfg.request_label
+        return media_type
 
 
 @lru_cache(maxsize=1)
@@ -564,9 +605,11 @@ def _parse_polling(table: dict[str, Any]) -> PollingConfig:
     return PollingConfig(interval_seconds=interval_seconds)
 
 
-def _custom_hint_defaults(radarr_label: str, sonarr_label: str) -> dict[str, str]:
+def _custom_hint_defaults(
+    radarr_label: str | None, sonarr_label: str | None
+) -> dict[str, str]:
     overrides: dict[str, str] = {}
-    if sonarr_label != "tv":
+    if sonarr_label is not None and sonarr_label != "tv":
         overrides.update(
             {
                 "request_tv": f"Request {sonarr_label} (TV series)",
@@ -576,7 +619,7 @@ def _custom_hint_defaults(radarr_label: str, sonarr_label: str) -> dict[str, str
                 "report_tv": f"Report an issue with {sonarr_label} (TV series)",
             }
         )
-    if radarr_label != "movie":
+    if radarr_label is not None and radarr_label != "movie":
         overrides.update(
             {
                 "request_movie": f"Request {radarr_label} (movie)",
@@ -621,8 +664,8 @@ def _parse_text(
     table: dict[str, Any],
     *,
     user_hint_table: dict[str, Any],
-    radarr_label: str,
-    sonarr_label: str,
+    radarr_label: str | None,
+    sonarr_label: str | None,
 ) -> TextConfig:
     help_table = _require_table(table, "help")
     hint_table = _require_table(table, "hint")
@@ -649,8 +692,14 @@ def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> App
         raise ConfigError("Root config must be a TOML table.")
 
     _require_table(data, "discord")
-    _require_table(data, "radarr")
-    _require_table(data, "sonarr")
+    has_radarr = "radarr" in data
+    has_sonarr = "sonarr" in data
+    if has_radarr:
+        _require_table(data, "radarr")
+    if has_sonarr:
+        _require_table(data, "sonarr")
+    if not has_radarr and not has_sonarr:
+        raise ConfigError("At least one of [radarr] or [sonarr] must be configured.")
     _require_table(data, "approvals", required=False)
     _require_table(data, "quotas", required=False)
     user_database = _require_table(data, "database", required=False)
@@ -663,9 +712,13 @@ def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> App
     merged = _deep_merge_tables(load_default_config_data(), data)
 
     discord = _parse_discord(merged["discord"])
-    radarr = _parse_arr_service(merged["radarr"], "radarr")
-    sonarr = _parse_arr_service(merged["sonarr"], "sonarr")
-    if radarr.request_label == sonarr.request_label:
+    radarr = _parse_arr_service(merged["radarr"], "radarr") if has_radarr else None
+    sonarr = _parse_arr_service(merged["sonarr"], "sonarr") if has_sonarr else None
+    if (
+        radarr is not None
+        and sonarr is not None
+        and radarr.request_label == sonarr.request_label
+    ):
         raise ConfigError(
             f"radarr.request_label and sonarr.request_label must differ (both are {radarr.request_label!r})."
         )
@@ -681,8 +734,8 @@ def parse_config(data: dict[str, Any], *, config_dir: Path | None = None) -> App
     text = _parse_text(
         merged["text"],
         user_hint_table=user_text_hint,
-        radarr_label=radarr.request_label,
-        sonarr_label=sonarr.request_label,
+        radarr_label=radarr.request_label if radarr is not None else None,
+        sonarr_label=sonarr.request_label if sonarr is not None else None,
     )
 
     return AppConfig(

@@ -14,6 +14,7 @@ notification_channel_id = 123456789012345678
 admin_user_ids = [111111111111111111]
 admin_role_ids = []
 
+# At least one of [radarr] or [sonarr] must be configured (omit the unused section).
 [radarr]
 url = "http://localhost:7878"
 api_key = "YOUR_RADARR_API_KEY"
